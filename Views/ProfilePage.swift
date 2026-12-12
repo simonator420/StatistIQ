@@ -236,7 +236,7 @@ struct ProfilePage: View {
                                     .padding(.bottom, 7)
                                 
                                 
-                                ShareLink(item: URL(string: "https://simonator420.github.io/statistiq-legal/about.html")! ){
+                                ShareLink(item: URL(string: "https://apps.apple.com/us/app/statistiq/id6757391220")! ){
                                     Label("Share link", systemImage: "square.and.arrow.up")
                                         .font(.custom("Jost", size: 14).weight(.medium))
                                         .padding(.horizontal, 16)

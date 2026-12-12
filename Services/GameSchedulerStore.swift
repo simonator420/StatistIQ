@@ -28,6 +28,10 @@ final class GamesScheduleStore: ObservableObject {
         for doc in docs {
             let d = doc.data()
             guard let gid = asInt(d["gameId"]) else { continue }
+
+            // A schedule entry is valid even before the prediction pipeline has
+            // enriched it. MatchCardViewModel already treats predictions as
+            // optional and updates the card when they arrive.
             ids.append(gid)
             
             if let teams = d["teams"] as? [String: Any],
@@ -59,19 +63,26 @@ final class GamesScheduleStore: ObservableObject {
         let db = Firestore.firestore()
         let now = Date()
         
-        // Fetch games from 3 hours ago to 48 hours in the future
+        // Keep this aligned with nba_updater's LOOKAHEAD_DAYS.
         let pastWindow = now.addingTimeInterval(-10_800) // 3 hours ago
-        let futureWindow = now.addingTimeInterval(172_800) // 48 hours ahead
+        let futureWindow = now.addingTimeInterval(14 * 24 * 60 * 60) // 14 days ahead
         
-        db.collection("games_schedule")
+        listener = db.collection("games_schedule")
             .whereField("startTime", isGreaterThanOrEqualTo: Timestamp(date: pastWindow))
             .whereField("startTime", isLessThanOrEqualTo: Timestamp(date: futureWindow))
             .order(by: "startTime")
-            .getDocuments { [weak self] snap, _ in
+            .addSnapshotListener { [weak self] snap, error in
                 guard let self = self else { return }
-                self.isLoading = false
-                guard let docs = snap?.documents else { return }
-                self.handleSnapshot(docs)
+                DispatchQueue.main.async {
+                    self.isLoading = false
+                }
+
+                if let error {
+                    print("Failed to load games_schedule: \(error.localizedDescription)")
+                    return
+                }
+
+                self.handleSnapshot(snap?.documents ?? [])
             }
     }
     

@@ -74,6 +74,7 @@ private extension MatchDetailContentView {
     // MARK: - SUMMARY SECTION
     var summarySection: some View {
         VStack(spacing: 12) {
+            confidenceCard
             winProbabilityCard
             predictedRangeCard
             expectedMarginCard
@@ -169,6 +170,29 @@ private extension MatchDetailContentView {
         }
     }
     
+    var confidenceCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            headerWithInfo("Confidence", text: """
+            Confidence reflects how clear the expected edge is in this matchup.
+
+            Low confidence means the teams look evenly matched and the game could swing either way.
+            Higher confidence indicates a clearer separation, where one team is more likely to control the outcome.
+
+            This is not a measure of prediction accuracy, but of how decisive the matchup appears based on the available data.
+            """)
+            .padding(.horizontal, 16)
+
+            ConfidenceMeter(confidence: modelConfidence, color: mainTextColor)
+                .padding(.horizontal, 16)
+
+//            Divider()
+//                .padding(.horizontal, 16)
+//                .padding(.top, 4)
+        }
+        .padding(.bottom, 4)
+    }
+
+    
     var predictionSummaryCard: some View {
         predictionSummaryCardView(vm.model?.predictionSummary)
     }
@@ -236,6 +260,11 @@ private extension MatchDetailContentView {
             venue: venue
         )
     }
+    
+    var modelConfidence: Double {
+        min(max(vm.model?.confidence ?? 0.0, 0.0), 1.0)
+    }
+
 }
 
 private extension MatchDetailContentView {
@@ -357,17 +386,17 @@ private extension MatchDetailContentView {
     ) -> (teamId: Int?, text: String?) {
         
         // 1 — If marginValue exists → use same logic as MatchCard
-        if let val = marginValue {
-            let ab = val >= 0 ? homeCode : awayCode
-            let team = val >= 0 ? vm.model?.homeId : vm.model?.awayId
-            
+        if let val = marginValue, let favTeamId = marginFavTeamId {
+            let isFavHome = favTeamId == vm.model?.homeId
+            let ab = isFavHome ? homeCode : awayCode
+            let team = favTeamId
+
             let absVal = abs(val)
             let number = absVal.truncatingRemainder(dividingBy: 1) == 0
-            ? String(Int(absVal.rounded(.up)))
-            : String(format: "%.0f", absVal.rounded(.up))
-            
-            let sign = val >= 0 ? "+" : "−"
-            return (team, "\(sign)\(number) \(ab)")
+                ? String(Int(absVal.rounded(.up)))
+                : String(format: "%.0f", absVal.rounded(.up))
+
+            return (team, "+\(number) \(ab)")
         }
         
         // 2 — Otherwise fallback to win-probability favorite (MatchCard behavior)

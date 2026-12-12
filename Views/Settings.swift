@@ -165,7 +165,7 @@ struct SettingsView: View {
         .sheet(isPresented: $showShareSheet) {
             ShareSheet(items: ["Check out StatistIQ – a smart basketball app!",
                                // URL(string: "https://apps.apple.com/app/idYOUR_APP_ID_HERE")!])
-                               URL(string: "https://apple.com")!])
+                               URL(string: "https://apps.apple.com/us/app/statistiq/id6757391220")!])
         }
         
         .alert("Are you sure you want to delete your account?", isPresented: $showDeleteConfirmation) {

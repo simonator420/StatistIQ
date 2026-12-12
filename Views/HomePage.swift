@@ -14,7 +14,8 @@ struct Homepage: View {
     @State private var userListener: ListenerRegistration?
     @Environment(\.colorScheme) var colorScheme
     @State private var selectedTabIndex: Int = 0
-    
+    @State private var showAnnouncement: Bool = false
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -131,8 +132,14 @@ struct Homepage: View {
                         selectedTabIndex = newIndex
                     }
                 }
-                
-                adBanner()
+                .safeAreaInset(edge: .bottom) {
+//                    BannerAdView(adUnitID: "ca-app-pub-3940256099942544/2934735716")
+                    BannerAdView(adUnitID: "ca-app-pub-6108216778743846/4562365415")
+                        .frame(height: 50)
+                        .padding(.bottom, 58)
+                        .padding(.top, 5)
+                        
+                }
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .overlay(
@@ -208,8 +215,32 @@ struct Homepage: View {
                 }
             )
         }
+        .overlay {
+            if showAnnouncement {
+                AnnouncementPopup(config: .current) {
+                    withAnimation(.easeOut(duration: 0.2)) { showAnnouncement = false }
+                }
+                .transition(.opacity)
+                .zIndex(100)
+            }
+        }
         .onAppear {
             scheduleStore.start()
+            let config = AnnouncementConfig.current
+            if !config.wasSeen && !config.isExpiredByDate {
+                Firestore.firestore()
+                    .collection("games_schedule")
+                    .whereField("playoffRound", isNotEqualTo: "First Round")
+                    .limit(to: 1)
+                    .getDocuments { snap, _ in
+                        let secondRoundStarted = snap?.documents.isEmpty == false
+                        if !secondRoundStarted {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                                withAnimation(.easeIn(duration: 0.2)) { showAnnouncement = true }
+                            }
+                        }
+                    }
+            }
             // Check Firebase or stored flag
             if Auth.auth().currentUser != nil || UserDefaults.standard.bool(forKey: "isLoggedIn") {
                 isLoggedIn = true
@@ -325,6 +356,7 @@ struct PageScrollBounceFix: UIViewRepresentable {
             if let found = deepFindScrollView(in: sub) { return found }
         }
         return nil
+        
     }
 }
 

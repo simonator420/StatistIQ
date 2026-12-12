@@ -10,6 +10,7 @@ struct UpcomingCardData: Identifiable {
     let awayId: Int
     let homeProb: Double
     let awayProb: Double
+    let seasonType: String
 }
 
 extension UpcomingCardData {
@@ -49,6 +50,7 @@ extension UpcomingCardData {
         self.awayId = awayId
         self.homeProb = homeProb
         self.awayProb = awayProb
+        self.seasonType = d["seasonType"] as? String ?? ""
     }
 }
 
@@ -83,7 +85,17 @@ final class UpcomingGamesVM: ObservableObject {
                     self.isLoading = false
                     return
                 }
-                self.cards = (snap?.documents ?? []).compactMap(UpcomingCardData.init(doc:))
+                let all = (snap?.documents ?? []).compactMap(UpcomingCardData.init(doc:))
+                var seenTeams = Set<Int>()
+                self.cards = all.filter { card in
+                    guard card.seasonType == "Playoffs" else { return true }
+                    let alreadySeen = seenTeams.contains(card.homeId) || seenTeams.contains(card.awayId)
+                    if !alreadySeen {
+                        seenTeams.insert(card.homeId)
+                        seenTeams.insert(card.awayId)
+                    }
+                    return !alreadySeen
+                }
                 self.isLoading = false
             }
     }

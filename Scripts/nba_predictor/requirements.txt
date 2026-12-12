@@ -6,7 +6,8 @@ google-cloud-secret-manager==2.*
 openai>=1.40.0
 pandas
 joblib
-scikit-learn
+scikit-learn==1.7.2
 nba_api
 requests
 catboost
+xgboost

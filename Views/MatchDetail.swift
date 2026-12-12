@@ -46,19 +46,42 @@ struct MatchDetailView: View {
                                 .padding(.leading, 16)
                                 Spacer()
                             }
-                            .padding(.top, 30)
+//                            .padding(.top, 30)
+                            .padding(.top, vm.model?.seasonType == "Playoffs" ? 10 : 30)
                             
                             // Centered match info
                             VStack(spacing: 4) {
                                 Text(vm.model?.startTime.map { $0.asTime } ?? "—")
                                 Text(vm.model?.startTime.map { $0.asDayLabel } ?? "—")
-                                Text(vm.model?.venue.map { "@ \($0)" } ?? "—")
+                                if let venue = vm.model?.venue, !venue.isEmpty {
+                                    let city = vm.model?.venueCity ?? ""
+                                    let display = city.isEmpty ? venue : "\(venue), \(city)"
+                                    Text(display)
+                                } else {
+                                    Text("—")
+                                }
+                                if vm.model?.seasonType == "Playoffs" {
+                                    if let round = vm.model?.playoffRound {
+                                        Text(round.uppercased())
+                                            .font(.custom("Jost", size: 12).weight(.semibold))
+                                            .foregroundColor(.white.opacity(0.7))
+                                            .tracking(1)
+                                    }
+
+                                    if let gn = vm.model?.seriesGameNumber {
+                                        let hw = vm.model?.seriesHomeWins ?? 0
+                                        let aw = vm.model?.seriesAwayWins ?? 0
+                                        Text(seriesText(hw: hw, aw: aw, gn: gn))
+                                            .font(.custom("Jost-Regular", size: 13))
+                                            .foregroundColor(.white.opacity(0.8))
+                                    }
+                                }
                             }
                             .font(.custom("Jost", size: 15).weight(.medium))
                             .foregroundColor(.white)
                             .multilineTextAlignment(.center)
                             .padding(.top, -25)
-                            .padding(.bottom, 35)
+                            .padding(.bottom, vm.model?.seasonType == "Playoffs" ? 15 : 35)
                             
                             // Teams and Logos
                             ZStack(alignment: .center) {
@@ -156,7 +179,7 @@ struct MatchDetailView: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .frame(height: 325.5)
+                    .frame(height: vm.model?.seasonType == "Playoffs" ? 335 : 325.5)
                     
                     // Content
                     MatchDetailContentView(
@@ -311,6 +334,17 @@ struct MatchDetailView: View {
             }
         }
         .padding(.top, 25.0)
+    }
+    
+    private func seriesText(hw: Int, aw: Int, gn: Int) -> String {
+        if hw == 0 && aw == 0 { return "Series 0 - 0 · Game \(gn + 1)" }
+        let gameLabel = "Game \(gn + 1)"
+        let homeAbbr = vm.model?.homeId.flatMap { teams.abbreviation(for: $0) } ?? ""
+        let awayAbbr = vm.model?.awayId.flatMap { teams.abbreviation(for: $0) } ?? ""
+        if hw == aw { return "Series tied \(hw)-\(aw) · \(gameLabel)" }
+        return hw > aw
+            ? "\(homeAbbr) leads \(hw) - \(aw) · \(gameLabel)"
+            : "\(awayAbbr) leads \(aw) - \(hw) · \(gameLabel)"
     }
 }
 
@@ -488,5 +522,5 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
 
 
 #Preview {
-    MatchDetailView(gameId:486)
+    MatchDetailView(gameId:42500105)
 }

@@ -8,6 +8,8 @@ final class MatchDetailViewModel: ObservableObject {
     @Published var h2h: [H2HGame] = []
     private var h2hListenerA: ListenerRegistration?
     private var h2hListenerB: ListenerRegistration?
+    private var h2hCacheA: [QueryDocumentSnapshot] = []
+    private var h2hCacheB: [QueryDocumentSnapshot] = []
     
     @Published var recentHome: [Bool] = []
     @Published var recentAway: [Bool] = []
@@ -115,57 +117,49 @@ final class MatchDetailViewModel: ObservableObject {
     }
     private func fetchHeadToHeadFromGamesPlayed(homeId: Int?, awayId: Int?) {
         guard let h = homeId, let a = awayId else { return }
+        print("H2H: querying home=\(h) away=\(a)")
         let db = Firestore.firestore()
-        
-        print("H2H fetch for homeId:", h, "awayId:", a)
-        
-        // A) home=h, away=a (no orderBy)
+        h2hCacheA = []; h2hCacheB = []
+
         h2hListenerA = db.collection("games_played")
             .whereField("team_id_home", isEqualTo: h)
             .whereField("team_id_away", isEqualTo: a)
-            .limit(to: 25)
             .addSnapshotListener { [weak self] snap, err in
                 if let err = err { print("H2H A error:", err.localizedDescription); return }
-                print("H2H A docs:", snap?.documents.count ?? 0)
-                self?.mergeH2H(aDocs: snap?.documents ?? [], bDocs: nil)
+                let docs = snap?.documents ?? []
+                print("H2H A raw docs: \(docs.count)")
+                docs.forEach { print("  H2H A doc:", $0.documentID, $0.data()["game_date"] ?? "no date") }
+                self?.h2hCacheA = docs
+                self?.rebuildH2H()
             }
-        
-        // B) home=a, away=h (no orderBy)
+
         h2hListenerB = db.collection("games_played")
             .whereField("team_id_home", isEqualTo: a)
             .whereField("team_id_away", isEqualTo: h)
-            .limit(to: 25)
             .addSnapshotListener { [weak self] snap, err in
                 if let err = err { print("H2H B error:", err.localizedDescription); return }
-                print("H2H B docs:", snap?.documents.count ?? 0)
-                self?.mergeH2H(aDocs: nil, bDocs: snap?.documents ?? [])
+                let docs = snap?.documents ?? []
+                print("H2H B raw docs: \(docs.count)")
+                docs.forEach { print("  H2H B doc:", $0.documentID, $0.data()["game_date"] ?? "no date") }
+                self?.h2hCacheB = docs
+                self?.rebuildH2H()
             }
-        
     }
-    
-    // keep the latest merged top-5
-    private var cacheA: [QueryDocumentSnapshot] = []
-    private var cacheB: [QueryDocumentSnapshot] = []
-    
-    private func mergeH2H(aDocs: [QueryDocumentSnapshot]?, bDocs: [QueryDocumentSnapshot]?) {
-        if let a = aDocs { cacheA = a }
-        if let b = bDocs { cacheB = b }
-        
-        let all = (cacheA + cacheB)
-            .reduce(into: [String: QueryDocumentSnapshot]()) { acc, doc in
-                acc[doc.documentID] = doc
+
+    private func rebuildH2H() {
+        let allDocs = h2hCacheA + h2hCacheB
+        let parsed = allDocs.compactMap { H2HGame(doc: $0) }
+        print("H2H rebuild: \(allDocs.count) docs, \(parsed.count) parsed, \(allDocs.count - parsed.count) failed to parse")
+        allDocs.forEach { doc in
+            if H2HGame(doc: doc) == nil {
+                print("  H2H parse FAILED for doc \(doc.documentID): team_id_home=\(doc.data()["team_id_home"] ?? "nil") team_id_away=\(doc.data()["team_id_away"] ?? "nil") game_date=\(doc.data()["game_date"] ?? "nil")")
             }
-            .values
-        
-        // map -> model, sort by date desc, take 5
-        let items = all
-            .compactMap { H2HGame(doc: $0) }
-            .sorted(by: { ($0.startTime ?? .distantPast) > ($1.startTime ?? .distantPast) })
-            .prefix(5)
-        
-        DispatchQueue.main.async {
-            self.h2h = Array(items)
         }
+        let items = parsed
+            .sorted { ($0.startTime ?? .distantPast) > ($1.startTime ?? .distantPast) }
+            .prefix(5)
+        print("H2H final count: \(items.count)")
+        DispatchQueue.main.async { self.h2h = Array(items) }
     }
     
     func stop() {
@@ -306,9 +300,9 @@ struct H2HGame: Identifiable {
         homeScore = (d["pts_home"] as? NSNumber)?.intValue ?? (d["pts_home"] as? Int)
         awayScore = (d["pts_away"] as? NSNumber)?.intValue ?? (d["pts_away"] as? Int)
         
-        // game_date is a string "YYYY-MM-DD HH:mm:ss"
         if let s = d["game_date"] as? String {
             startTime = DateFormatter.gpFormatter.date(from: s)
+                     ?? DateFormatter.gpDateOnly.date(from: s)
         } else {
             startTime = nil
         }
@@ -321,8 +315,15 @@ private extension DateFormatter {
     static let gpFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(secondsFromGMT: 0) // adjust if your strings are local time
+        f.timeZone = TimeZone(secondsFromGMT: 0)
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+    static let gpDateOnly: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd"
         return f
     }()
 }

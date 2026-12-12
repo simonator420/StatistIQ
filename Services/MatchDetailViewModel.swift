@@ -131,8 +131,6 @@ final class MatchDetailViewModel: ObservableObject {
         guard let h = homeId, let a = awayId else { return }
         let db = Firestore.firestore()
         
-        print("H2H fetch for homeId:", h, "awayId:", a)
-        
         var allDocs: [QueryDocumentSnapshot] = []
         let group = DispatchGroup()
         
@@ -141,31 +139,28 @@ final class MatchDetailViewModel: ObservableObject {
         db.collection("games_played")
             .whereField("team_id_home", isEqualTo: h)
             .whereField("team_id_away", isEqualTo: a)
-            .limit(to: 25)
             .getDocuments { snap, err in
                 if let err = err { print("H2H A error:", err.localizedDescription) }
                 if let docs = snap?.documents { allDocs.append(contentsOf: docs) }
                 group.leave()
             }
-        
+
         // B) home=a, away=h
         group.enter()
         db.collection("games_played")
             .whereField("team_id_home", isEqualTo: a)
             .whereField("team_id_away", isEqualTo: h)
-            .limit(to: 25)
             .getDocuments { snap, err in
                 if let err = err { print("H2H B error:", err.localizedDescription) }
                 if let docs = snap?.documents { allDocs.append(contentsOf: docs) }
                 group.leave()
             }
-        
+
         group.notify(queue: .main) {
             let items = allDocs
                 .compactMap { H2HGame(doc: $0) }
                 .sorted(by: { ($0.startTime ?? .distantPast) > ($1.startTime ?? .distantPast) })
                 .prefix(5)
-            
             self.h2h = Array(items)
         }
     }
@@ -189,6 +184,7 @@ struct MatchDetailModel {
     let awayId: Int?
     let startTime: Date?
     let venue: String?
+    let venueCity: String?
     
     // predictions
     let winHome: Double?
@@ -204,7 +200,15 @@ struct MatchDetailModel {
     let homeRecord: TeamRecord?
     let awayRecord: TeamRecord?
     
+    var confidence: Double?
+    
     let predictionSummary: String?
+    
+    let playoffRound: String?
+    let seasonType: String?
+    let seriesHomeWins: Int?
+    let seriesAwayWins: Int?
+    let seriesGameNumber: Int?
     
     init(doc: QueryDocumentSnapshot) {
         let data = doc.data()
@@ -233,6 +237,7 @@ struct MatchDetailModel {
         }
         
         venue = data["venue"] as? String
+        venueCity = data["venueCity"] as? String
         
         if let predictions = data["predictions"] as? [String: Any] {
             
@@ -240,6 +245,10 @@ struct MatchDetailModel {
                 winHome = (win["home"] as? NSNumber)?.doubleValue ?? win["home"] as? Double
                 winAway = (win["away"] as? NSNumber)?.doubleValue ?? win["away"] as? Double
             } else { winHome = nil; winAway = nil }
+            
+            confidence =
+                (predictions["confidence"] as? NSNumber)?.doubleValue
+                ?? predictions["confidence"] as? Double
             
             // Overtime probability
             overtimeProbability = (predictions["overtimeProbability"] as? NSNumber)?.doubleValue
@@ -294,7 +303,7 @@ struct MatchDetailModel {
         } else {
             winHome = nil; winAway = nil
             homeMin = nil; homeMax = nil; awayMin = nil; awayMax = nil
-            expectedMarginTeamId = nil; expectedMarginValue = nil; overtimeProbability = nil
+            expectedMarginTeamId = nil; expectedMarginValue = nil; overtimeProbability = nil; confidence = nil
         }
         
         if let summary = data["summary"] as? [String: Any] {
@@ -302,7 +311,19 @@ struct MatchDetailModel {
         } else {
             predictionSummary = nil
         }
-
+        playoffRound = data["playoffRound"] as? String
+        seasonType = data["seasonType"] as? String
+        if let series = data["series"] as? [String: Any] {
+            seriesHomeWins   = series["homeWins"] as? Int
+            seriesAwayWins   = series["awayWins"] as? Int
+            seriesGameNumber = series["gameNumber"] as? Int
+        } else {
+            seriesHomeWins = nil
+            seriesAwayWins = nil
+            // Last digit of gameId encodes the game number (e.g. 42500121 = Series 2 Game 1 → last digit 1)
+            let rawGame = gameId % 10
+            seriesGameNumber = rawGame > 0 ? rawGame - 1 : nil
+        }
     }
     
     var homeWinText: String {
@@ -363,9 +384,9 @@ struct H2HGame: Identifiable {
         homeScore = (d["pts_home"] as? NSNumber)?.intValue ?? (d["pts_home"] as? Int)
         awayScore = (d["pts_away"] as? NSNumber)?.intValue ?? (d["pts_away"] as? Int)
         
-        // game_date is a string "YYYY-MM-DD HH:mm:ss"
         if let s = d["game_date"] as? String {
             startTime = DateFormatter.gpFormatter.date(from: s)
+                     ?? DateFormatter.gpDateOnly.date(from: s)
         } else {
             startTime = nil
         }
@@ -396,8 +417,15 @@ private extension DateFormatter {
     static let gpFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(secondsFromGMT: 0) // adjust if your strings are local time
+        f.timeZone = TimeZone(secondsFromGMT: 0)
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+    static let gpDateOnly: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd"
         return f
     }()
 }

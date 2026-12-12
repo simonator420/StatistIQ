@@ -38,15 +38,24 @@ struct MatchCard: View {
                             .font(.custom("Jost-Regular", size: 13))
                             .foregroundColor(.secondary)
                         
-                        if let homeId = m.homeId,
-                               let arena = teams.arena(for: homeId),
-                               let city = teams.city(for: homeId) {
-//                                Text("\(venueShort("\(arena), \(city)"))")
-                                Text("\(arena), \(city)")
-                                    .font(.custom("Jost-Regular", size: 13))
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
+                        if let venue = m.venue, !venue.isEmpty {
+                            let city = m.venueCity ?? ""
+                            let display = city.isEmpty ? venue : "\(venue), \(city)"
+                            Text(display)
+                                .font(.custom("Jost-Regular", size: 13))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        
+                        if m.seasonType == "Playoffs" {
+                            Text("·")
+                                .font(.custom("Jost-Regular", size: 13))
+                                .foregroundColor(.secondary)
+                            Text(cardSeriesText(m: m))
+                                .font(.custom("Jost", size: 13).weight(.semibold))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     .padding(.top, vPad)
                     
@@ -295,6 +304,18 @@ struct MatchCard: View {
         return h > a ? "+\(pts) \(homeCode)" : "+\(pts) \(awayCode)"
     }
     
+    private func cardSeriesText(m: MatchModel) -> String {
+        let hw = m.seriesHomeWins ?? 0
+        let aw = m.seriesAwayWins ?? 0
+        if hw == 0 && aw == 0 { return "Series 0-0" }
+        if hw == aw { return "Tied \(hw)-\(aw)" }
+        let homeCode = code(m.homeId)
+        let awayCode = code(m.awayId)
+        return hw > aw
+            ? "\(homeCode) leads \(hw)-\(aw)"
+            : "\(awayCode) leads \(aw)-\(hw)"
+    }
+    
     func ensureVisibleColor(
         picked: Color,
         primaryHex: String?,
@@ -377,4 +398,15 @@ struct TeamHalfColorDot: View {
         .clipShape(Circle())
         .rotationEffect(.degrees(45))
     }
+}
+
+#Preview {
+    ScrollView {
+        VStack(spacing: 16) {
+            MatchCard(gameId: 42500115)
+            MatchCard(gameId: 42500136)
+        }
+        .padding(.vertical)
+    }
+    .background(Color(.systemGroupedBackground))
 }

@@ -63,6 +63,15 @@ final class MatchCardViewModel: ObservableObject {
                             current.winAway = winAway
                             current.marginValue = marginValue
                             current.marginFavTeamId = marginFavTeamId
+                            current.playoffRound = data["playoffRound"] as? String
+                            current.seasonType = data["seasonType"] as? String
+                            current.venue = data["venue"] as? String        // ← přidej
+                            current.venueCity = data["venueCity"] as? String // ← přidej
+                            if let series = data["series"] as? [String: Any] {
+                                current.seriesHomeWins   = series["homeWins"] as? Int
+                                current.seriesAwayWins   = series["awayWins"] as? Int
+                                current.seriesGameNumber = series["gameNumber"] as? Int
+                            }
                             self?.model = current
                         }
                     }
@@ -107,10 +116,16 @@ struct MatchModel {
     let awayId: Int?
     let startTime: Date?
     var venue: String?
+    var venueCity: String?
     var winHome: Double?
     var winAway: Double?
     var marginFavTeamId: Int?
     var marginValue: Double?
+    var playoffRound: String?
+    var seriesHomeWins: Int?
+    var seriesAwayWins: Int?
+    var seriesGameNumber: Int?
+    var seasonType: String?
     
     init(doc: QueryDocumentSnapshot) {
         let data = doc.data()
@@ -126,6 +141,7 @@ struct MatchModel {
             awayId = nil
         }
         
+        
         // startTime
         if let ts = data["startTime"] as? Timestamp {
             startTime = ts.dateValue()
@@ -134,6 +150,7 @@ struct MatchModel {
         }
         
         venue = data["venue"] as? String
+        venueCity = data["venueCity"] as? String
         
         // predictions.winProbability.home/away
         if let predictions = data["predictions"] as? [String: Any],
@@ -153,9 +170,22 @@ struct MatchModel {
             marginFavTeamId = nil
             marginValue = nil
         }
+        
+        playoffRound = data["playoffRound"] as? String
+        seasonType = data["seasonType"] as? String
+        if let series = data["series"] as? [String: Any] {
+            seriesHomeWins  = series["homeWins"] as? Int
+            seriesAwayWins  = series["awayWins"] as? Int
+            seriesGameNumber = series["gameNumber"] as? Int
+        } else {
+            seriesHomeWins = nil
+            seriesAwayWins = nil
+            let rawGame = (data["gameId"] as? Int ?? 0) % 10
+            seriesGameNumber = rawGame > 0 ? rawGame - 1 : nil
+        }
     }
-    
-    
+
+
     var homeWinText: String {
         guard let w = winHome else { return "-" }
         return "\(Int((w * 100).rounded()))%"
@@ -198,6 +228,7 @@ extension MatchModel {
         }
         
         venue = data["venue"] as? String
+        venueCity = data["venueCity"] as? String
         
         if let predictions = data["predictions"] as? [String: Any],
            let winProb = predictions["winProbability"] as? [String: Any] {
@@ -216,6 +247,18 @@ extension MatchModel {
             marginFavTeamId = nil
             marginValue = nil
         }
+        playoffRound = data["playoffRound"] as? String
+        seasonType = data["seasonType"] as? String
+        if let series = data["series"] as? [String: Any] {
+            seriesHomeWins  = series["homeWins"] as? Int
+            seriesAwayWins  = series["awayWins"] as? Int
+            seriesGameNumber = series["gameNumber"] as? Int
+        } else {
+            seriesHomeWins = nil
+            seriesAwayWins = nil
+            let rawGame = (data["gameId"] as? Int ?? 0) % 10
+            seriesGameNumber = rawGame > 0 ? rawGame - 1 : nil
+        }
     }
 }
 
@@ -228,10 +271,16 @@ extension MatchModel {
         awayId: Int?,
         startTime: Date?,
         venue: String?,
+        venueCity: String? = nil,
         winHome: Double?,
         winAway: Double?,
         marginFavTeamId: Int?,
-        marginValue: Double?
+        marginValue: Double?,
+        playoffRound: String? = nil,
+        seriesHomeWins: Int? = nil,
+        seriesAwayWins: Int? = nil,
+        seriesGameNumber: Int? = nil,
+        seasonType: String? = nil
     ) {
         self.id = id
         self.gameId = gameId
@@ -239,10 +288,16 @@ extension MatchModel {
         self.awayId = awayId
         self.startTime = startTime
         self.venue = venue
+        self.venueCity = venueCity
         self.winHome = winHome
         self.winAway = winAway
         self.marginFavTeamId = marginFavTeamId
         self.marginValue = marginValue
+        self.playoffRound = playoffRound
+        self.seriesHomeWins = seriesHomeWins
+        self.seriesAwayWins = seriesAwayWins
+        self.seriesGameNumber = seriesGameNumber
+        self.seasonType = seasonType
     }
 }
 

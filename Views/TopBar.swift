@@ -13,7 +13,6 @@ struct TopBarView: View {
     var onUsernameChanged: (String) -> Void = { _ in }
     
     @State private var rotate: Double = 0
-    @State private var showEditProfile: Bool = false
     @State private var showMatchOnboarding: Bool = false
     
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -85,9 +84,10 @@ struct TopBarView: View {
                                         .padding(.top, 10)
                                     
                                     if isLoggedIn {
-                                        Button {
-                                            showEditProfile = true
-                                        } label: {
+                                        NavigationLink(destination: EditProfile(
+                                            initialUsername: currentUser["username"] as? String ?? "",
+                                            onSaved: { updated in onUsernameChanged(updated) }
+                                        )) {
                                             Image(systemName: "pencil.circle.fill")
                                                 .font(.system(size: 25, weight: .semibold))
                                                 .symbolRenderingMode(.palette)
@@ -128,14 +128,6 @@ struct TopBarView: View {
                 MatchCardOnboardingView {
                     showMatchOnboarding = false
                 }
-            }
-            .navigationDestination(isPresented: $showEditProfile) {
-                EditProfile(
-                    initialUsername: currentUser["username"] as? String ?? "",
-                    onSaved: { updated in
-                        onUsernameChanged(updated)
-                    }
-                )
             }
     }
     

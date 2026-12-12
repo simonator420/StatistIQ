@@ -1,6 +1,7 @@
 import functions_framework
 import pandas as pd
 import joblib
+import requests
 import tempfile
 from google.cloud import storage
 from firebase_admin import firestore, initialize_app
@@ -10,6 +11,7 @@ from nba_api.stats.endpoints import leaguegamefinder
 from nba_api.stats.static import teams as nba_teams_static
 from google.cloud import secretmanager
 from openai import OpenAI
+import time
 
 if not firebase_admin._apps:
     firebase_admin.initialize_app()
@@ -33,15 +35,22 @@ def load_from_gcs(filename):
 
 models = {
     "win_prob": load_from_gcs("models/win_probability_model.pkl"),
-    "home_points": load_from_gcs("models/home_points_model.pkl"),
-    "away_points": load_from_gcs("models/away_points_model.pkl"),
+    
+    "home_q25": load_from_gcs("models/home_points_q25.pkl"),
+    "home_q50": load_from_gcs("models/home_points_q50.pkl"),
+    "home_q75": load_from_gcs("models/home_points_q75.pkl"),
+    "away_q25": load_from_gcs("models/away_points_q25.pkl"),
+    "away_q50": load_from_gcs("models/away_points_q50.pkl"),
+    "away_q75": load_from_gcs("models/away_points_q75.pkl"),
+    
     "margin": load_from_gcs("models/expected_margin_model.pkl"),
+    
     "ot": load_from_gcs("models/overtime_model_gb.pkl"),
 }
 
 scalers = {
     "win_prob": load_from_gcs("scalers/win_probability_scaler.pkl"),
-    "points": load_from_gcs("scalers/points_scaler.pkl"),
+    "points_range": load_from_gcs("scalers/points_scaler.pkl"),
     "ot": load_from_gcs("scalers/overtime_scaler.pkl"),
     "margin": load_from_gcs("scalers/expected_margin_scaler.pkl")
 }
@@ -91,19 +100,196 @@ def get_team_mapping():
         TEAM_MAPPING = load_team_mapping()
     return TEAM_MAPPING
 
-SEASON_STR = "2025-26"
+SEASON_STR = "2026-27"
 SEASON_DF = None  # cache
 
-def load_season_df(season: str = SEASON_STR):
-    print("Downloading NBA game logs for season:", season)
-    df = leaguegamefinder.LeagueGameFinder(
-        season_nullable=season,
-        season_type_nullable="Regular Season",
-    ).get_data_frames()[0]
+def load_season_df_from_firestore(season: str = SEASON_STR):
+    """Build the nba_api-shaped dataset from our canonical Firestore history."""
+    start_year = int(season.split("-")[0])
+    season_start = f"{start_year}-10-01"
+    mapping = get_team_mapping()
 
-    df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"])
-    return df[df["GAME_DATE"] < datetime.utcnow()]  # only past games
+    nba_list = nba_teams_static.get_teams()
+    nba_meta = {int(t["id"]): t for t in nba_list}
+    firebase_meta = {
+        int(firebase_id): nba_meta.get(int(team["nba_id"]), {})
+        for firebase_id, team in mapping.items()
+    }
 
+    docs = (
+        db.collection("games_played")
+        .where("game_date", ">=", season_start)
+        .stream()
+    )
+    rows = []
+
+    for doc in docs:
+        game = doc.to_dict()
+        try:
+            home_fb = int(game["team_id_home"])
+            away_fb = int(game["team_id_away"])
+            home = firebase_meta[home_fb]
+            away = firebase_meta[away_fb]
+            game_date = pd.to_datetime(game["game_date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        game_id = str(game.get("game_id") or doc.id)
+        season_type = game.get("season_type", "Regular Season")
+
+        def row(side, opponent, location):
+            suffix = "home" if location == "home" else "away"
+            matchup = (
+                f'{side["abbreviation"]} vs. {opponent["abbreviation"]}'
+                if location == "home"
+                else f'{side["abbreviation"]} @ {opponent["abbreviation"]}'
+            )
+            return {
+                "GAME_ID": game_id,
+                "GAME_DATE": game_date,
+                "SEASON_TYPE": season_type,
+                "TEAM_ID": int(side["id"]),
+                "TEAM_ABBREVIATION": side["abbreviation"],
+                "MATCHUP": matchup,
+                "WL": game.get(f"wl_{suffix}"),
+                "PTS": game.get(f"pts_{suffix}", 0),
+                "FGM": game.get(f"fgm_{suffix}", 0),
+                "FGA": game.get(f"fga_{suffix}", 0),
+                "FG3M": game.get(f"fg3m_{suffix}", 0),
+                "FTA": game.get(f"fta_{suffix}", 0),
+                "OREB": game.get(f"oreb_{suffix}", 0),
+                "DREB": game.get(f"dreb_{suffix}", 0),
+                "TOV": game.get(f"tov_{suffix}", 0),
+            }
+
+        rows.append(row(home, away, "home"))
+        rows.append(row(away, home, "away"))
+
+    if not rows:
+        raise RuntimeError(f"No games_played data found for {season}")
+
+    result = pd.DataFrame(rows).sort_values("GAME_DATE")
+    team_count = result["TEAM_ID"].nunique()
+    if team_count < 30:
+        raise RuntimeError(
+            f"games_played covers only {team_count}/30 teams for {season}"
+        )
+    print(f"Loaded {len(result) // 2} games for {season} from Firestore.")
+    return result
+
+
+def load_season_df_from_espn(season: str = SEASON_STR):
+    """Current-season fallback when games_played has not been backfilled yet."""
+    start_year = int(season.split("-")[0])
+    start = datetime(start_year, 10, 1)
+    end = datetime.utcnow()
+    nba_by_name = {t["full_name"]: t for t in nba_teams_static.get_teams()}
+    aliases = {"LA Clippers": "Los Angeles Clippers"}
+    rows = []
+
+    for offset in range((end.date() - start.date()).days + 1):
+        day = start + timedelta(days=offset)
+        response = requests.get(
+            "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
+            params={"dates": day.strftime("%Y%m%d"), "limit": 100},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=20,
+        )
+        response.raise_for_status()
+
+        for event in response.json().get("events", []):
+            status = (event.get("status") or {}).get("type") or {}
+            if not status.get("completed"):
+                continue
+            competition = (event.get("competitions") or [{}])[0]
+            competitors = competition.get("competitors") or []
+            home = next((x for x in competitors if x.get("homeAway") == "home"), None)
+            away = next((x for x in competitors if x.get("homeAway") == "away"), None)
+            if not home or not away:
+                continue
+
+            def meta(competitor):
+                name = competitor["team"]["displayName"]
+                return nba_by_name.get(aliases.get(name, name))
+
+            home_meta, away_meta = meta(home), meta(away)
+            if not home_meta or not away_meta:
+                continue
+
+            def stats(competitor):
+                values = {
+                    item["name"]: float(item.get("value", item.get("displayValue", 0)) or 0)
+                    for item in competitor.get("statistics", [])
+                    if str(item.get("displayValue", "")).replace(".", "", 1).isdigit()
+                }
+                rebounds = values.get("rebounds", 0)
+                return {
+                    "PTS": float(competitor.get("score") or values.get("points", 0)),
+                    "FGM": values.get("fieldGoalsMade", 0),
+                    "FGA": values.get("fieldGoalsAttempted", 0),
+                    "FG3M": values.get("threePointFieldGoalsMade", 0),
+                    "FTA": values.get("freeThrowsAttempted", 0),
+                    # The scoreboard omits the split; this approximation is only
+                    # used until games_played is backfilled from full box scores.
+                    "OREB": rebounds * 0.25,
+                    "DREB": rebounds * 0.75,
+                    "TOV": values.get("turnovers", 12),
+                }
+
+            game_date = pd.to_datetime(event["date"])
+            game_id = str(event["id"])
+
+            def row(side, opponent, side_meta, opponent_meta, location):
+                result = {
+                    "GAME_ID": game_id,
+                    "GAME_DATE": game_date,
+                    "SEASON_TYPE": "Regular Season",
+                    "TEAM_ID": int(side_meta["id"]),
+                    "TEAM_ABBREVIATION": side_meta["abbreviation"],
+                    "MATCHUP": (
+                        f'{side_meta["abbreviation"]} vs. {opponent_meta["abbreviation"]}'
+                        if location == "home"
+                        else f'{side_meta["abbreviation"]} @ {opponent_meta["abbreviation"]}'
+                    ),
+                    "WL": "W" if float(side.get("score") or 0) > float(opponent.get("score") or 0) else "L",
+                }
+                result.update(stats(side))
+                return result
+
+            rows.append(row(home, away, home_meta, away_meta, "home"))
+            rows.append(row(away, home, away_meta, home_meta, "away"))
+
+    if not rows:
+        raise RuntimeError(f"No completed ESPN games found for {season}")
+    result = pd.DataFrame(rows).sort_values("GAME_DATE")
+    print(f"Loaded {len(result) // 2} games for {season} from ESPN.")
+    return result
+
+
+def load_season_df(season: str = SEASON_STR, retries=3):
+    try:
+        return load_season_df_from_firestore(season)
+    except Exception as exc:
+        print(f"Firestore season data unavailable: {exc}")
+
+    try:
+        return load_season_df_from_espn(season)
+    except Exception as exc:
+        print(f"ESPN season data unavailable, falling back to NBA API: {exc}")
+
+    for attempt in range(retries):
+        try:
+            df = leaguegamefinder.LeagueGameFinder(
+                season_nullable=season,
+                season_type_nullable="Regular Season",
+                timeout=60  # zvýšit timeout
+            ).get_data_frames()[0]
+            df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"])
+            return df[df["GAME_DATE"] < datetime.utcnow()]
+        except Exception as e:
+            print(f"Attempt {attempt+1} failed: {e}")
+            time.sleep(5 * (attempt + 1))  # exponential backoff
+    raise RuntimeError("Failed to load season data after retries")
 
 def get_season_df():
     global SEASON_DF
@@ -304,10 +490,9 @@ def build_winning_percentage_payload(df, home_id, away_id):
         (away_df["WL"] == "W").astype(int).shift(1).expanding().mean().iloc[-1]
     )
 
-
-    # =========================
+    # ===================================
     # ELO (recomputed inline, same logic)
-    # =========================
+    # ===================================
 
     game_df = df.copy()
     game_df = game_df.sort_values("GAME_DATE")
@@ -381,6 +566,176 @@ def build_winning_percentage_payload(df, home_id, away_id):
         "away_tov_rate_L5": away_tov_rate_L5,
         "home_head_to_head_avg_points": home_head_to_head_avg_points,
     }
+    
+def build_points_prediction_payload(df, home_id, away_id):
+    """
+    Build features for the points prediction model.
+    Based on the features used in the quantile regression training.
+    """
+    df = df.sort_values("GAME_DATE").copy()
+    
+    # Home / Away slices
+    home_df = df[df["TEAM_ID"] == home_id].copy()
+    away_df = df[df["TEAM_ID"] == away_id].copy()
+    
+    # =========================
+    # POSSESSIONS
+    # =========================
+    home_poss = home_df["FGA"] + 0.44 * home_df["FTA"] + home_df["TOV"]
+    away_poss = away_df["FGA"] + 0.44 * away_df["FTA"] + away_df["TOV"]
+    
+    # =========================
+    # PACE
+    # =========================
+    home_pace = home_df["FGA"] + home_df["TOV"] + 0.44 * home_df["FTA"]
+    away_pace = away_df["FGA"] + away_df["TOV"] + 0.44 * away_df["FTA"]
+    
+    home_pace_avg = home_pace.shift(1).expanding().mean().iloc[-1]
+    away_pace_avg = away_pace.shift(1).expanding().mean().iloc[-1]
+    
+    pace_sum = home_pace_avg + away_pace_avg
+    
+    home_pace_L5 = home_pace.shift(1).rolling(5, min_periods=1).mean().iloc[-1]
+    away_pace_L5 = away_pace.shift(1).rolling(5, min_periods=1).mean().iloc[-1]
+    
+    pace_differential = home_pace_L5 - away_pace_L5
+    
+    # =========================
+    # POINTS L3
+    # =========================
+    home_pts_L3 = home_df["PTS"].shift(1).rolling(3, min_periods=1).mean().iloc[-1]
+    away_pts_L3 = away_df["PTS"].shift(1).rolling(3, min_periods=1).mean().iloc[-1]
+    
+    # =========================
+    # ELO (same logic as in build_winning_percentage_payload)
+    # =========================
+    game_df = df.copy()
+    game_df = game_df.sort_values("GAME_DATE")
+    
+    home_games = game_df[game_df["MATCHUP"].str.contains("vs.")].copy()
+    away_games = game_df[game_df["MATCHUP"].str.contains("@")].copy()
+    
+    home_games["game_id"] = home_games["GAME_ID"]
+    away_games["game_id"] = away_games["GAME_ID"]
+    
+    games = home_games.merge(away_games, on="game_id", suffixes=("_home", "_away"))
+    games = games.rename(columns={
+        "TEAM_ID_home": "home_teamId",
+        "TEAM_ID_away": "away_teamId",
+        "WL_home": "home_WL",
+        "GAME_DATE_home": "gameDate"
+    })
+    
+    games["home_win"] = (games["home_WL"] == "W").astype(int)
+    games = games.sort_values("gameDate").reset_index(drop=True)
+    
+    base_elo = 1500
+    k = 20
+    elo = {}
+    
+    for i, row in games.iterrows():
+        h, a = row["home_teamId"], row["away_teamId"]
+        elo.setdefault(h, base_elo)
+        elo.setdefault(a, base_elo)
+        
+        expected_home = 1 / (1 + 10 ** ((elo[a] - elo[h]) / 400))
+        actual_home = row["home_win"]
+        
+        elo[h] += k * (actual_home - expected_home)
+        elo[a] -= k * (actual_home - expected_home)
+    
+    home_elo = elo.get(home_id, base_elo)
+    away_elo = elo.get(away_id, base_elo)
+    
+    # =========================
+    # OFFENSIVE EFFICIENCY L10
+    # =========================
+    home_off_eff = home_df["PTS"] / home_poss.replace(0, pd.NA)
+    away_off_eff = away_df["PTS"] / away_poss.replace(0, pd.NA)
+    
+    home_off_eff_L10 = home_off_eff.shift(1).rolling(10, min_periods=1).mean().iloc[-1]
+    away_off_eff_L10 = away_off_eff.shift(1).rolling(10, min_periods=1).mean().iloc[-1]
+    
+    # =========================
+    # TRUE SHOOTING L5
+    # =========================
+    home_TS = home_df["PTS"] / (2 * (home_df["FGA"] + 0.44 * home_df["FTA"])).replace(0, pd.NA)
+    away_TS = away_df["PTS"] / (2 * (away_df["FGA"] + 0.44 * away_df["FTA"])).replace(0, pd.NA)
+    
+    home_TS_L5 = home_TS.shift(1).rolling(5, min_periods=1).mean().iloc[-1]
+    away_TS_L5 = away_TS.shift(1).rolling(5, min_periods=1).mean().iloc[-1]
+    
+    # =========================
+    # HEAD TO HEAD AVG POINTS
+    # =========================
+    away_abbrev = away_df["TEAM_ABBREVIATION"].iloc[-1]
+    h2h = home_df[home_df["MATCHUP"].str.contains(away_abbrev, na=False)]
+    
+    home_avg_points = home_df["PTS"].shift(1).expanding().mean().iloc[-1]
+    
+    home_head_to_head_avg_points = (
+        h2h["PTS"].shift(1).expanding().mean().iloc[-1]
+        if not h2h.empty
+        else home_avg_points
+    )
+    
+    # =========================
+    # MOMENTUM (last 3 games trend)
+    # =========================
+    home_momentum = (
+        home_df["PTS"].shift(1).rolling(3, min_periods=2).apply(
+            lambda vals: vals.iloc[-1] - vals.iloc[0] if len(vals) >= 2 else 0
+        ).iloc[-1]
+    )
+    away_momentum = (
+        away_df["PTS"].shift(1).rolling(3, min_periods=2).apply(
+            lambda vals: vals.iloc[-1] - vals.iloc[0] if len(vals) >= 2 else 0
+        ).iloc[-1]
+    )
+    
+    # =========================
+    # OFFENSIVE REBOUND RATE L5
+    # =========================
+    home_oreb_rate = home_df["OREB"] / (home_df["OREB"] + away_df["DREB"]).replace(0, pd.NA)
+    away_oreb_rate = away_df["OREB"] / (away_df["OREB"] + home_df["DREB"]).replace(0, pd.NA)
+    
+    home_oreb_rate_L5 = home_oreb_rate.shift(1).rolling(5, min_periods=1).mean().iloc[-1]
+    away_oreb_rate_L5 = away_oreb_rate.shift(1).rolling(5, min_periods=1).mean().iloc[-1]
+    
+    # =========================
+    # TURNOVER RATE L5
+    # =========================
+    home_tov_rate = home_df["TOV"] / home_poss.replace(0, pd.NA)
+    away_tov_rate = away_df["TOV"] / away_poss.replace(0, pd.NA)
+    
+    home_tov_rate_L5 = home_tov_rate.shift(1).rolling(5, min_periods=1).mean().iloc[-1]
+    away_tov_rate_L5 = away_tov_rate.shift(1).rolling(5, min_periods=1).mean().iloc[-1]
+    
+    # =========================
+    # RETURN FEATURES
+    # =========================
+    return {
+        "pace_sum": pace_sum,
+        "home_pts_L3": home_pts_L3,
+        "away_pts_L3": away_pts_L3,
+        "home_elo": home_elo,
+        "away_elo": away_elo,
+        "home_off_eff_L10": home_off_eff_L10,
+        "away_off_eff_L10": away_off_eff_L10,
+        "home_TS_L5": home_TS_L5,
+        "away_TS_L5": away_TS_L5,
+        "home_head_to_head_avg_points": home_head_to_head_avg_points,
+        "home_pace_L5": home_pace_L5,
+        "away_pace_L5": away_pace_L5,
+        "pace_differential": pace_differential,
+        "home_momentum": home_momentum,
+        "away_momentum": away_momentum,
+        "home_oreb_rate_L5": home_oreb_rate_L5,
+        "away_oreb_rate_L5": away_oreb_rate_L5,
+        "home_tov_rate_L5": home_tov_rate_L5,
+        "away_tov_rate_L5": away_tov_rate_L5,
+    }
+
     
 def get_recent_form_text(df, team_id, n=5):
     games = (
@@ -456,6 +811,7 @@ def classify_match_context(win_home_pct, margin, ot_pct):
 
     return favorite, game_type, ot_note
 
+# TODO v budoucnosti to u playoff delat tak ze se pro playoff zobrazi summary az po tom co se dohraje nejnovejsi zapas. Napr kdyz se hraje jeste Game 2 a v appce je uz zobrazen Game 3 tak jeste nezobrazcovat ten game 3
 def generate_prediction_summary(
     api_key,
     home_name,
@@ -472,6 +828,8 @@ def generate_prediction_summary(
     away_form=None,
     home_last_game=None,
     away_last_game=None,
+    playoff_round=None,
+    series_text=None,
 ):
     client = OpenAI(api_key=api_key)
 
@@ -479,41 +837,79 @@ def generate_prediction_summary(
         win_home, margin, ot_prob
     )
 
+    is_playoff = bool(playoff_round)
+
+    if is_playoff and series_text:
+        playoff_context = f"{playoff_round}, {series_text}"
+    elif is_playoff:
+        playoff_context = f"{playoff_round}"
+    else:
+        playoff_context = ""
+
     prompt = f"""
-    Write a short, natural 2–3 sentence basketball match preview.
+Write a short NBA game preview in 2–3 sentences.
 
-    Do NOT mention exact percentages or numeric probabilities.
-    Do NOT mention AI, models, or predictions by name.
-    Do NOT mention specific timing such as "tonight", "this evening", or dates.
+Tone:
+- More polished and creative than a basic template, but still concise.
+- Use natural basketball language.
+- Avoid generic hype and empty phrases.
+- Do not mention AI, models, probabilities, percentages, or predictions.
+- Do not mention the date or words like tonight.
+- Do not use these phrases: gear up, you can bet, intriguing clash, nail-biter, stakes, meanwhile.
 
-    The preview should clearly reflect a predictive outlook, not a recap.
+Important accuracy rules:
+- Never invent playoff context.
+- If playoff context is provided, use it exactly.
+- Do not say Game 1 unless the playoff context says Game 1.
+- Allowed numbers: playoff series record, game number, and recent form record only.
+- Do not include score ranges, exact win probabilities, or model outputs.
 
-    Write in a relaxed, fan-friendly sports analyst tone.
+Required content:
+- If this is a playoff game, the first sentence must include: "{playoff_context}".
+- Mention who hosts whom.
+- Mention the favorite strength: {favorite} edge for {home_name} at home.
+- Mention one recent-form note for each team.
+- End with one basketball storyline related to {game_type} game flow or {ot_note}.
 
-    This matchup features {home_name} hosting {away_name}.
+Data:
+Home team: {home_name}
+Away team: {away_name}
+Playoff context: {playoff_context}
+Home edge: {favorite}
+Game type: {game_type}
+Overtime note: {ot_note}
+Home recent form: {home_form or "have shown mixed recent form"}
+Away recent form: {away_form or "have shown mixed recent form"}
+Home last game: {home_last_game or "looking to build momentum"}
+Away last game: {away_last_game or "aiming to respond after their previous outing"}
 
-    Prediction outlook:
-    {home_name} are projected to enter the matchup as a {favorite} favorite on their home floor, with the overall outlook pointing to a {game_type} contest {ot_note}.
-
-    Recent context:
-    {home_name} {home_form or "have shown mixed recent form"}, while {away_name} {away_form or "have experienced an inconsistent stretch"}.
-
-    Latest games:
-    {home_name} are {home_last_game or "looking to build momentum"}, while {away_name} are {away_last_game or "aiming to respond after their previous outing"}.
-
-    Focus on form, momentum, home-court impact, and what the outlook suggests.
-    Keep the language natural and conversational.
-    """
-
+Return only the preview text.
+"""
 
     result = client.chat.completions.create(
         model="gpt-4o-mini",
-        messages=[{"role": "user", "content": prompt}],
-        max_tokens=120,
-        temperature=0.85,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You write concise NBA app previews. "
+                    "You must follow the provided playoff context exactly and never invent game numbers."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ],
+        max_tokens=100,
+        temperature=0.75,
     )
 
     return result.choices[0].message.content.strip()
+
+def boosted_confidence(win_prob: float, floor: float = 0.12, gamma: float = 0.60) -> float:
+    p = max(win_prob, 1.0 - win_prob)          # 0.5..1.0
+    base = (p - 0.5) / 0.5                     # 0..1
+    boosted = base ** gamma                    # boost pro malé base, když gamma < 1
+    return min(1.0, max(0.0, floor + (1.0 - floor) * boosted))
+
 
 @functions_framework.http
 def predict_games(request):
@@ -533,7 +929,7 @@ def predict_games(request):
 
     for doc in games:
         game = doc.to_dict()
-        game_id = str(game["gameId"])
+        game_id = str(game.get("gameId") or doc.id)
 
         # prevent repeated updates within 24h
         updated_at = game.get("updatedAt")
@@ -573,6 +969,9 @@ def predict_games(request):
         build_winning_percentage_features = build_winning_percentage_payload(season_df, home_id, away_id)
         build_winning_percentage_features = apply_training_imputation(build_winning_percentage_features)
         
+        build_points_features = build_points_prediction_payload(season_df, home_id, away_id)
+        build_points_features = apply_training_imputation(build_points_features)
+        
         # build model inputs
         features_winprob = pd.DataFrame([{
             k: build_winning_percentage_features[k] for k in [
@@ -593,14 +992,26 @@ def predict_games(request):
         }])
 
         features_points = pd.DataFrame([{
-            k: base_features[k] for k in [
-                "home_avg_points",
-                "away_avg_points",
-                "home_head_to_head_avg_points",
-                "away_head_to_head_avg_points",
-                "home_last_5_win_percentage",
-                "away_last_5_win_percentage",
-                "home_advantage",
+            k: build_points_features[k] for k in [
+                'pace_sum',
+                'home_pts_L3',
+                'away_pts_L3',
+                'home_elo',
+                'away_elo',
+                'home_off_eff_L10',
+                'away_off_eff_L10',
+                'home_TS_L5',
+                'away_TS_L5',
+                'home_head_to_head_avg_points',
+                'home_pace_L5',
+                'away_pace_L5',
+                'pace_differential',
+                'home_momentum',
+                'away_momentum',
+                'home_oreb_rate_L5',
+                'away_oreb_rate_L5',
+                'home_tov_rate_L5',
+                'away_tov_rate_L5',
             ]
         }])
 
@@ -635,13 +1046,18 @@ def predict_games(request):
         # predictions
         win_prob = models["win_prob"].predict_proba(features_winprob)[0, 1]
 
-        home_pts = models["home_points"].predict(
-            scalers["points"].transform(features_points)
-        )[0]
+        features_points_scaled = scalers["points_range"].transform(features_points)
+        
+        home_min = models["home_q25"].predict(features_points_scaled)[0]
+        home_median = models["home_q50"].predict(features_points_scaled)[0]
+        home_max = models["home_q75"].predict(features_points_scaled)[0]
+        
+        away_min = models["away_q25"].predict(features_points_scaled)[0]
+        away_median = models["away_q50"].predict(features_points_scaled)[0]
+        away_max = models["away_q75"].predict(features_points_scaled)[0]
 
-        away_pts = models["away_points"].predict(
-            scalers["points"].transform(features_points)
-        )[0]
+        # Calculate margin as difference between median predictions
+        # margin = home_median - away_median
 
         margin = models["margin"].predict(
             scalers["margin"].transform(features_margin)
@@ -650,8 +1066,12 @@ def predict_games(request):
         ot_prob = models["ot"].predict_proba(
             scalers["ot"].transform(features_ot)
         )[0, 1]
-        
-        fav_team_id = home_firebase_id if margin >= 0 else away_firebase_id
+                
+        fav_is_home = win_prob >= 0.5
+        fav_team_id = home_firebase_id if fav_is_home else away_firebase_id
+
+        margin_raw = float(margin)
+        margin_value = abs(margin_raw)
         
         api_key = get_openai_key()
 
@@ -663,6 +1083,48 @@ def predict_games(request):
         win_home_pct = win_prob * 100
         win_away_pct = (1 - win_prob) * 100
         ot_pct = ot_prob * 100
+        
+        confidence_raw = max(win_prob, 1 - win_prob)  # 0.5..1.0
+        confidence = (((confidence_raw - 0.5) / 0.5) + 0.20) # 0.0..1.0
+        
+        
+        if fav_is_home:
+            # zajisti home_median > away_median
+            if away_median >= home_median:
+                adj = (away_median - home_median) + 2
+                home_min += adj; home_median += adj; home_max += adj
+
+            # zajisti home_max > away_max (pokud chceš)
+            if away_max >= home_max:
+                adj = (away_max - home_max) + 2
+                home_min += adj; home_median += adj; home_max += adj
+        else:
+            if home_median >= away_median:
+                adj = (home_median - away_median) + 2
+                away_min += adj; away_median += adj; away_max += adj
+
+            if home_max >= away_max:
+                adj = (home_max - away_max) + 2
+                away_min += adj; away_median += adj; away_max += adj
+
+        playoff_round = game.get("playoffRound")
+        series = game.get("series")
+        series_str = None
+
+        if playoff_round and series:
+            hw = int(series.get("homeWins", 0) or 0)
+            aw = int(series.get("awayWins", 0) or 0)
+            gn = int(series.get("gameNumber", 0) or 0)
+            current_game = gn + 1
+
+            if hw == 0 and aw == 0 and current_game == 1:
+                series_str = f"Game {current_game}"
+            elif hw == aw:
+                series_str = f"Series tied {hw}-{aw}, Game {current_game}"
+            elif hw > aw:
+                series_str = f"{home_name} lead {hw}-{aw}, Game {current_game}"
+            else:
+                series_str = f"{away_name} lead {aw}-{hw}, Game {current_game}"
 
         prediction_summary = generate_prediction_summary(
             api_key,
@@ -671,17 +1133,18 @@ def predict_games(request):
             win_home_pct,
             win_away_pct,
             margin,
-            home_pts - 10,
-            home_pts + 10,
-            away_pts - 10,
-            away_pts + 10,
+            home_min,
+            home_max,
+            away_min,
+            away_max,
             ot_pct,
             home_form=home_form,
             away_form=away_form,
             home_last_game=home_last_game,
             away_last_game=away_last_game,
+            playoff_round=playoff_round,
+            series_text=series_str,
         )
-
 
         # form_summary = generate_form_summary(
         #     api_key,
@@ -691,16 +1154,17 @@ def predict_games(request):
 
         # save back to Firestore
         
-        db.collection("games_schedule").document(game_id).update({
+        db.collection("games_schedule").document(game_id).set({
             "predictions": {
                 "winProbability": {"home": float(win_prob), "away": float(1 - win_prob)},
+                "confidence": float(confidence),
                 "pointsRange": {
-                    "home": {"min": float(home_pts - 10), "max": float(home_pts + 10)},
-                    "away": {"min": float(away_pts - 10), "max": float(away_pts + 10)},
+                    "home": {"min": float(home_min), "max": float(home_max)},
+                    "away": {"min": float(away_min), "max": float(away_max)},
                 },
                 "expectedMargin": {
                     "teamId": fav_team_id,
-                    "value": float(abs(margin))
+                    "value": abs(margin_value)
                 },
                 "overtimeProbability": float(ot_prob),
             },
@@ -711,8 +1175,8 @@ def predict_games(request):
             "home_record": home_record,
             "away_record": away_record,
             "updatedAt": firestore.SERVER_TIMESTAMP
-        })
-
+        }, merge=True)
+        
         print(f"Updated predictions for game {game_id}")
 
     return ("Predictions updated successfully!", 200)
