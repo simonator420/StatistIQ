@@ -315,8 +315,8 @@ private extension MatchDetailContentView {
                 .foregroundColor(.gray)
 
             Text(text ?? "No preview available.")
-                .font(.custom("Jost-Regular", size: 15))
-                .foregroundColor(mainTextColor.opacity(0.75))
+                .font(.custom("Jost", size: 15).weight(.medium))
+                .foregroundColor(mainTextColor.opacity(0.82))
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
         }

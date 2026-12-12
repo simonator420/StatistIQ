@@ -52,8 +52,8 @@ struct ConfidenceMeter: View {
                 Spacer()
                 Text("High")
             }
-            .font(.custom("Jost-Regular", size: 11))
-            .foregroundColor(.gray.opacity(0.7))
+            .font(.custom("Jost", size: 11).weight(.medium))
+            .foregroundColor(.primary.opacity(0.65))
         }
     }
 }

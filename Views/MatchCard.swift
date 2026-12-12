@@ -30,30 +30,30 @@ struct MatchCard: View {
                     HStack(spacing: 6) {
                         if let start = m.startTime {
                             Text(shortTime(start))
-                                .font(.custom("Jost-Regular", size: 13))
-                                .foregroundColor(.secondary)
+                                .font(.custom("Jost", size: 13).weight(.medium))
+                                .foregroundColor(.primary.opacity(0.68))
                         }
                         
                         Text("·")
-                            .font(.custom("Jost-Regular", size: 13))
-                            .foregroundColor(.secondary)
+                            .font(.custom("Jost", size: 13).weight(.medium))
+                            .foregroundColor(.primary.opacity(0.68))
                         
                         if let venue = m.venue, !venue.isEmpty {
                             let city = m.venueCity ?? ""
                             let display = city.isEmpty ? venue : "\(venue), \(city)"
                             Text(display)
-                                .font(.custom("Jost-Regular", size: 13))
-                                .foregroundColor(.secondary)
+                                .font(.custom("Jost", size: 13).weight(.medium))
+                                .foregroundColor(.primary.opacity(0.68))
                                 .lineLimit(1)
                         }
                         
                         if m.seasonType == "Playoffs" {
                             Text("·")
-                                .font(.custom("Jost-Regular", size: 13))
-                                .foregroundColor(.secondary)
+                                .font(.custom("Jost", size: 13).weight(.medium))
+                                .foregroundColor(.primary.opacity(0.68))
                             Text(cardSeriesText(m: m))
                                 .font(.custom("Jost", size: 13).weight(.semibold))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.primary.opacity(0.72))
                                 .lineLimit(1)
                         }
                     }
@@ -111,8 +111,8 @@ struct MatchCard: View {
                             marginValue: m.marginValue
                         ) {
                             Text(edge)
-                                .font(.custom("Jost", size: 13))
-                                .foregroundColor(.secondary)
+                                .font(.custom("Jost", size: 13).weight(.medium))
+                                .foregroundColor(.primary.opacity(0.72))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .background(Color.secondary.opacity(0.12))
@@ -133,13 +133,13 @@ struct MatchCard: View {
                         
                         HStack {
                             Text("\(abbr(m.homeId)) \(m.homeWinText)")
-                                .font(.custom("Jost", size: 12))
+                                .font(.custom("Jost", size: 12).weight(.medium))
                                 .foregroundColor(.primary)
                                 .lineLimit(1)
                                 .padding(.horizontal, 6)
                             Spacer()
                             Text("\(m.awayWinText) \(abbr(m.awayId))")
-                                .font(.custom("Jost", size: 12))
+                                .font(.custom("Jost", size: 12).weight(.medium))
                                 .foregroundColor(.primary)
                                 .lineLimit(1)
                                 .padding(.horizontal, 6)
@@ -233,7 +233,7 @@ struct MatchCard: View {
 
             Text(name)
 //                .font(.custom("Jost-SemiBold", size: 16))
-                .font(.custom("Jost", size: 16).weight(.medium))
+                .font(.custom("Jost", size: 16).weight(.semibold))
                 .foregroundColor(.primary)
                 .lineLimit(1)
         }

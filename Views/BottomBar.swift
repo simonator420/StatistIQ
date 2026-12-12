@@ -40,7 +40,7 @@ struct BottomBar: View {
                     .frame(height: 18)
                     .foregroundColor(selectedTab == key ? .primary : .secondary)
                 Text(title)
-                    .font(.custom("Jost-Medium", size: 10))
+                    .font(.custom("Jost", size: 10).weight(.semibold))
                     .foregroundColor(selectedTab == key ? .primary : .secondary)
             }
             .contentShape(Rectangle())

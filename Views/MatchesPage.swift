@@ -75,8 +75,8 @@ struct MatchesPage: View {
                                     if let dayGames = grouped[day] {
                                         let headerText = day.formatted(.dateTime.weekday(.wide).day().month().year())
                                         Text(headerText)
-                                            .font(.custom("Jost", size: 16).weight(.medium))
-                                            .foregroundColor(.secondary)
+                                            .font(.custom("Jost", size: 16).weight(.semibold))
+                                            .foregroundColor(.primary.opacity(0.68))
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .padding(.top, 8)
                                             .padding(.horizontal)

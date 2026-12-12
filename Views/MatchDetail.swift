@@ -72,7 +72,7 @@ struct MatchDetailView: View {
                                         let hw = vm.model?.seriesHomeWins ?? 0
                                         let aw = vm.model?.seriesAwayWins ?? 0
                                         Text(seriesText(hw: hw, aw: aw, gn: gn))
-                                            .font(.custom("Jost-Regular", size: 13))
+                                            .font(.custom("Jost", size: 13).weight(.medium))
                                             .foregroundColor(.white.opacity(0.8))
                                     }
                                 }
