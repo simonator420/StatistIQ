@@ -865,14 +865,29 @@ def unsupported_summary_reason(text, is_playoff, has_injury_context):
 
 def preview_style_for_game(game_id):
     styles = [
-        "Open with the matchup and home-court setting, then move to the sharpest form contrast.",
-        "Open with the most meaningful recent trend; introduce the venue naturally afterward.",
-        "Open with a concrete availability or latest-result storyline when one is useful.",
-        "Open by contrasting the teams' current direction without using hype or a rhetorical question.",
-        "Open with the expected game shape, then support it with the most relevant team fact.",
+        "Start with a simple matchup observation, then add the sharpest recent-form contrast.",
+        "Lead with the most interesting recent trend and work the home team into the sentence naturally.",
+        "Lead with one concrete latest-result or availability note when it genuinely matters.",
+        "Briefly contrast where the two teams are right now, without hype or a rhetorical question.",
+        "Describe how the game might feel, then back that up with one relevant team fact.",
     ]
     digest = hashlib.sha256(str(game_id).encode("utf-8")).digest()
     return styles[digest[0] % len(styles)]
+
+
+def casual_team_name(full_name):
+    special_names = {
+        "Golden State Warriors": "Warriors",
+        "Los Angeles Clippers": "Clippers",
+        "LA Clippers": "Clippers",
+        "Los Angeles Lakers": "Lakers",
+        "New York Knicks": "Knicks",
+        "Oklahoma City Thunder": "Thunder",
+        "Portland Trail Blazers": "Trail Blazers",
+        "San Antonio Spurs": "Spurs",
+        "Philadelphia 76ers": "Sixers",
+    }
+    return special_names.get(full_name, str(full_name).split()[-1])
 
 def classify_match_context(win_home_pct, margin, ot_pct):
     # Favorite strength
@@ -942,23 +957,27 @@ def generate_prediction_summary(
         playoff_context = ""
 
     style_direction = preview_style_for_game(game_id)
+    home_short = casual_team_name(home_name)
+    away_short = casual_team_name(away_name)
     recent_preview_context = "\n".join(
         f"- {preview}" for preview in (recent_previews or [])[-4:]
     ) or "- none"
 
     prompt = f"""
-Write a distinctive NBA game preview in 2–3 sentences.
+Write a natural, relaxed NBA game preview in 2–3 short sentences.
 
 Tone:
-- More polished and creative than a basic template, but still concise.
-- Use natural basketball language.
+- Sound like a knowledgeable basketball fan giving a quick, calm preview to a friend.
+- Keep it conversational and easy to read, not like a press release, betting article, or dramatic TV promo.
+- Use natural basketball language and contractions where they fit.
+- Prefer the short team names supplied below after identifying the matchup. Full franchise names do not need to be repeated.
 - Avoid generic hype and empty phrases.
 - Vary sentence structure and wording; do not fall back to a fixed preview template.
 - Do not reuse the opening structure or conspicuous phrases from the recent previews listed below.
 - Avoid stock preview language such as: looking to, aim to, seeking to, bounce back, build momentum, find their footing, what promises to be, expect a, and riding high.
 - Do not mention AI, models, probabilities, percentages, or predictions.
 - Do not mention the date or words like tonight.
-- Do not use these phrases: gear up, you can bet, intriguing clash, nail-biter, stakes, meanwhile.
+- Do not use these phrases: gear up, you can bet, intriguing clash, nail-biter, stakes, meanwhile, crucial victory, test of resolve, spirited contest, battle on the hardwood.
 - Do not wrap the answer in quotation marks and do not use markdown.
 
 Important accuracy rules:
@@ -985,6 +1004,8 @@ Content selection:
 Data:
 Home team: {home_name}
 Away team: {away_name}
+Preferred home name: {home_short}
+Preferred away name: {away_short}
 Is playoff game: {is_playoff}
 Playoff context: {playoff_context}
 Home edge: {favorite}
