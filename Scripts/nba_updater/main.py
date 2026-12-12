@@ -81,6 +81,51 @@ _SCHEDULE_CACHE = None
 ESPN_SCOREBOARD_URL = (
     "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
 )
+ESPN_TEAMS_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams"
+_ESPN_TEAM_IDS = None
+_ESPN_ROSTER_HEADSHOTS = {}
+
+
+def player_name_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name or "").lower())
+
+
+def get_player_headshot(team_name: str, player_name: str) -> str | None:
+    """Resolve the current roster photo returned by ESPN's NBA roster feed."""
+    global _ESPN_TEAM_IDS
+    if _ESPN_TEAM_IDS is None:
+        try:
+            data = requests.get(
+                ESPN_TEAMS_URL, params={"limit": 100},
+                headers={"User-Agent": NBA_HEADERS["User-Agent"]}, timeout=20,
+            ).json()
+            entries = data["sports"][0]["leagues"][0]["teams"]
+            _ESPN_TEAM_IDS = {
+                entry["team"]["displayName"]: entry["team"]["id"] for entry in entries
+            }
+        except Exception as exc:
+            print(f"Headshot team directory selhal: {exc}")
+            _ESPN_TEAM_IDS = {}
+
+    if team_name not in _ESPN_ROSTER_HEADSHOTS:
+        roster = {}
+        team_id = _ESPN_TEAM_IDS.get(team_name)
+        if team_id:
+            try:
+                url = f"{ESPN_TEAMS_URL}/{team_id}/roster"
+                data = requests.get(
+                    url, headers={"User-Agent": NBA_HEADERS["User-Agent"]}, timeout=20
+                ).json()
+                for athlete in data.get("athletes", []):
+                    name = player_name_key(athlete.get("fullName"))
+                    photo = (athlete.get("headshot") or {}).get("href")
+                    if name and photo:
+                        roster[name] = photo
+            except Exception as exc:
+                print(f"Headshot roster selhal pro {team_name}: {exc}")
+        _ESPN_ROSTER_HEADSHOTS[team_name] = roster
+
+    return _ESPN_ROSTER_HEADSHOTS[team_name].get(player_name_key(player_name))
 
 
 def get_espn_schedule() -> list:
@@ -333,6 +378,25 @@ def normalize_player_name(name: str) -> str:
     return name
 
 
+def is_valid_injury_player_name(name: str) -> bool:
+    """Reject PDF column/header fragments masquerading as player names."""
+    name = str(name or "").strip()
+    if not name or len(name) > 60:
+        return False
+    if re.search(r"\d|@|\(ET\)|\b(?:AM|PM)\b", name, re.IGNORECASE):
+        return False
+    if any(compact in name.replace(" ", "") for compact in TEAM_COMPACT_TO_FULL):
+        return False
+    return bool(re.fullmatch(r"[A-Za-zÀ-ÖØ-öø-ÿ.'’\- ]+", name))
+
+
+def is_administrative_injury_entry(reason: str) -> bool:
+    compact = re.sub(r"[^a-z]", "", str(reason or "").lower())
+    return "gleague" in compact and any(
+        marker in compact for marker in ("assignment", "twoway")
+    )
+
+
 def compact_team_to_full(compact: str) -> str:
     return TEAM_COMPACT_TO_FULL.get(compact, compact)
 
@@ -438,6 +502,23 @@ def parse_official_injury_raw_text(raw_text: str) -> pd.DataFrame:
             pending_reason = line
             continue
 
+        # pdfplumber can join the end of one row with the next game header at
+        # a page/column break. Anchor on the embedded header and discard the
+        # stale prefix so subsequent players inherit the correct team.
+        embedded_header = re.search(
+            r"(?:(\d{2}/\d{2}/\d{4})\s+)?(\d{2}:\d{2}\(ET\))\s+"
+            r"([A-Z]{2,3}@[A-Z]{2,3})\s+([A-Za-z0-9]+)\s+(.+)$",
+            line,
+        )
+        if embedded_header and embedded_header.start() > 0:
+            if embedded_header.group(1):
+                current_game_date = embedded_header.group(1)
+            current_game_time = embedded_header.group(2)
+            current_matchup = embedded_header.group(3)
+            current_team = compact_team_to_full(embedded_header.group(4))
+            line = f"{embedded_header.group(4)} {embedded_header.group(5)}"
+            pending_reason = ""
+
         # Full row: date + time + matchup + team + player + status
         m = re.match(
             rf"^(\d{{2}}/\d{{2}}/\d{{4}})\s+(\d{{2}}:\d{{2}}\(ET\))\s+([A-Z]{{2,3}}@[A-Z]{{2,3}})\s+([A-Za-z0-9]+)\s+(.+?,.+?)\s+{status_regex}\s*(.*)$",
@@ -459,6 +540,11 @@ def parse_official_injury_raw_text(raw_text: str) -> pd.DataFrame:
                 reason_parts.append(pending_reason)
             if rest_reason:
                 reason_parts.append(rest_reason)
+
+            if not is_valid_injury_player_name(player):
+                print(f"Injury parser odmítl neplatné jméno: {player}")
+                pending_reason = ""
+                continue
 
             rows.append({
                 "gameDate": official_date_to_iso(current_game_date),
@@ -499,6 +585,11 @@ def parse_official_injury_raw_text(raw_text: str) -> pd.DataFrame:
                 if rest_reason:
                     reason_parts.append(rest_reason)
 
+                if not is_valid_injury_player_name(player):
+                    print(f"Injury parser odmítl neplatné jméno: {player}")
+                    pending_reason = ""
+                    continue
+
                 rows.append({
                     "gameDate": official_date_to_iso(current_game_date),
                     "gameTime": current_game_time,
@@ -526,6 +617,11 @@ def parse_official_injury_raw_text(raw_text: str) -> pd.DataFrame:
                 reason_parts.append(pending_reason)
             if rest_reason:
                 reason_parts.append(rest_reason)
+
+            if not is_valid_injury_player_name(player):
+                print(f"Injury parser odmítl neplatné jméno: {player}")
+                pending_reason = ""
+                continue
 
             rows.append({
                 "gameDate": official_date_to_iso(current_game_date),
@@ -600,6 +696,9 @@ def injury_rows_for_team_game(
     sub = sub[
         ~sub["status"].str.contains("Available", case=False, na=False)
     ].copy()
+    sub = sub[
+        ~sub["reason"].apply(is_administrative_injury_entry)
+    ].copy()
 
     status_priority = {
         "Out": 1,
@@ -621,8 +720,16 @@ def injury_rows_for_team_game(
     injuries = []
 
     for _, r in sub.iterrows():
+        photo_url = get_player_headshot(r["team"], r["playerName"])
+        if not photo_url:
+            print(
+                f"Injury bez ověřené roster fotky přeskočena: "
+                f"{r['team']} / {r['playerName']}"
+            )
+            continue
         injuries.append({
             "playerName": r["playerName"],
+            "photoUrl": photo_url,
             "status": r["status"],
             "reason": r["reason"],
             "team": r["team"],

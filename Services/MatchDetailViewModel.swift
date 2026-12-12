@@ -209,6 +209,8 @@ struct MatchDetailModel {
     let seriesHomeWins: Int?
     let seriesAwayWins: Int?
     let seriesGameNumber: Int?
+    let homeInjuries: [PlayerInjury]
+    let awayInjuries: [PlayerInjury]
     
     init(doc: QueryDocumentSnapshot) {
         let data = doc.data()
@@ -238,6 +240,9 @@ struct MatchDetailModel {
         
         venue = data["venue"] as? String
         venueCity = data["venueCity"] as? String
+        let injuryData = data["injuries"] as? [String: Any]
+        homeInjuries = Self.parseInjuries(injuryData?["home"])
+        awayInjuries = Self.parseInjuries(injuryData?["away"])
         
         if let predictions = data["predictions"] as? [String: Any] {
             
@@ -325,6 +330,20 @@ struct MatchDetailModel {
             seriesGameNumber = rawGame > 0 ? rawGame - 1 : nil
         }
     }
+
+    private static func parseInjuries(_ raw: Any?) -> [PlayerInjury] {
+        guard let rows = raw as? [[String: Any]] else { return [] }
+        return rows.compactMap { row in
+            guard let name = row["playerName"] as? String,
+                  let status = row["status"] as? String else { return nil }
+            return PlayerInjury(
+                name: name,
+                status: status,
+                reason: row["reason"] as? String,
+                photoURL: (row["photoUrl"] as? String).flatMap(URL.init(string:))
+            )
+        }
+    }
     
     var homeWinText: String {
         guard let w = winHome else { return "-" }
@@ -358,6 +377,14 @@ struct MatchDetailModel {
         let number = abs(val)
         return "\(sign)\(String(format: "%.1f", number)) \(name)"
     }
+}
+
+struct PlayerInjury: Identifiable {
+    let name: String
+    let status: String
+    let reason: String?
+    let photoURL: URL?
+    var id: String { name + status }
 }
 
 

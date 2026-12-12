@@ -79,6 +79,7 @@ private extension MatchDetailContentView {
             predictedRangeCard
             expectedMarginCard
             overtimeCard
+            injuryReportCard
             predictionSummaryCard
         }
     }
@@ -195,6 +196,56 @@ private extension MatchDetailContentView {
     
     var predictionSummaryCard: some View {
         predictionSummaryCardView(vm.model?.predictionSummary)
+    }
+
+    @ViewBuilder
+    var injuryReportCard: some View {
+        let injuries = (vm.model?.homeInjuries ?? []) + (vm.model?.awayInjuries ?? [])
+        if !injuries.isEmpty {
+            infoCard {
+                HStack {
+                    Text("Injury Report")
+                        .font(.custom("Jost-Medium", size: 13))
+                        .foregroundColor(.gray)
+                    Spacer()
+                    Text("Official status")
+                        .font(.custom("Jost", size: 11).weight(.medium))
+                        .foregroundColor(.gray.opacity(0.8))
+                }
+
+                ForEach(injuries.prefix(6)) { injury in
+                    HStack(spacing: 12) {
+                        AsyncImage(url: injury.photoURL) { phase in
+                            if case .success(let image) = phase {
+                                image.resizable().scaledToFill()
+                            } else {
+                                ZStack {
+                                    Color.gray.opacity(0.16)
+                                    Image(systemName: "person.fill")
+                                        .foregroundColor(.gray)
+                                }
+                            }
+                        }
+                        .frame(width: 48, height: 48)
+                        .clipShape(Circle())
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(injury.name)
+                                .font(.custom("Jost", size: 15).weight(.semibold))
+                                .foregroundColor(mainTextColor)
+                            Text(injury.reason ?? "Status reported by the NBA")
+                                .font(.custom("Jost", size: 12).weight(.medium))
+                                .foregroundColor(.gray)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Text(injury.status)
+                            .font(.custom("Jost", size: 12).weight(.semibold))
+                            .foregroundColor(injury.status == "Out" ? .red : .orange)
+                    }
+                }
+            }
+        }
     }
 
 

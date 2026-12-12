@@ -809,8 +809,25 @@ def build_injury_context(injuries, side, limit=3):
     if not players:
         return None
 
+    status_priority = {"out": 0, "doubtful": 1, "questionable": 2, "probable": 3}
+    useful_players = []
+    for player in players:
+        reason = str(player.get("reason") or "").strip()
+        compact_reason = re.sub(r"[^a-z]", "", reason.lower())
+        if "gleague" in compact_reason and (
+            "assignment" in compact_reason or "twoway" in compact_reason
+        ):
+            continue
+        useful_players.append(player)
+
+    useful_players.sort(
+        key=lambda player: status_priority.get(
+            str(player.get("status") or "").strip().lower(), 99
+        )
+    )
+
     items = []
-    for player in players[:limit]:
+    for player in useful_players[:limit]:
         name = str(player.get("playerName") or "").strip()
         status = str(player.get("status") or "").strip()
         reason = str(player.get("reason") or "").strip()
@@ -843,7 +860,9 @@ def clean_generated_summary(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def unsupported_summary_reason(text, is_playoff, has_injury_context):
+def unsupported_summary_reason(
+    text, is_playoff, has_injury_context, injury_contexts=None
+):
     lowered = text.lower()
     if not is_playoff and (
         any(word in lowered for word in ("playoff", "postseason", "elimination"))
@@ -859,6 +878,25 @@ def unsupported_summary_reason(text, is_playoff, has_injury_context):
         )
     ):
         return "No injury data was supplied, but the draft added an availability claim."
+
+    mentioned_players = []
+    for context in injury_contexts or []:
+        for item in str(context or "").split(";"):
+            match = re.match(r"\s*([^:]+):\s*([A-Za-z]+)", item)
+            if not match:
+                continue
+            player_name, status = match.groups()
+            if player_name.lower() not in lowered:
+                continue
+            mentioned_players.append(player_name.strip())
+            if not re.search(rf"\b{re.escape(status.lower())}\b", lowered):
+                return (
+                    f"The draft named {player_name.strip()} without the exact "
+                    f"reported status {status}."
+                )
+
+    if len(mentioned_players) > 2:
+        return "The draft named more than two injured players; keep only the most relevant one or two."
 
     return None
 
@@ -987,7 +1025,8 @@ Important accuracy rules:
 - If playoff context is provided, use it exactly and do not infer anything beyond it.
 - Do not say Game 1 unless the playoff context says Game 1.
 - Treat injury information as a reported status, not a medical conclusion.
-- Mention injuries only when a listed status creates a useful basketball storyline.
+- When injury information is useful, name one or two of the supplied players and explicitly write their exact reported status (for example, "Cameron Boozer is Out"). Do not replace concrete names with a vague phrase such as "key players are out".
+- Mention injuries only when a listed status creates a useful basketball storyline; prioritize Out, Doubtful, then Questionable.
 - When both reported-injury fields say "none supplied", do not mention injuries, health, availability, absences, depth, or players being sidelined.
 - Never invent a player, status, result, streak, or score.
 - Allowed numbers: playoff series record, game number, and recent form record only.
@@ -1047,6 +1086,7 @@ Return only the preview text.
             summary,
             is_playoff=is_playoff,
             has_injury_context=bool(home_injuries or away_injuries),
+            injury_contexts=(home_injuries, away_injuries),
         )
         if not reason:
             return summary

@@ -242,7 +242,7 @@ struct MatchDetailModel {
             expectedMarginTeamId = nil; expectedMarginValue = nil; overtimeProbability = nil
         }
     }
-    
+
     var homeWinText: String {
         guard let w = winHome else { return "-" }
         return "\(Int((w * 100).rounded()))%"
@@ -275,7 +275,6 @@ struct MatchDetailModel {
         return "\(sign)\(String(format: "%.1f", val)) \(name)"
     }
 }
-
 
 struct H2HGame: Identifiable {
     let id: String
