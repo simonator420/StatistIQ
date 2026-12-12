@@ -229,11 +229,7 @@ struct MatchCard: View {
         let opponentId = (teamId == vm.model?.homeId) ? vm.model?.awayId : vm.model?.homeId
         let opponentPrimary = opponentId.flatMap { teams.team($0)?.primaryColor }
         return HStack(spacing: 8) {
-            TeamHalfColorDot(
-                primary: Color(hex: primary) ?? .gray,
-                secondary: Color(hex: secondary) ?? .gray,
-                size: 10
-            )
+            TeamLogoView(teamId: teamId, size: 30)
 
             Text(name)
 //                .font(.custom("Jost-SemiBold", size: 16))

@@ -516,11 +516,7 @@ struct ContentScrollView: View {
                                                 
                                                 ForEach(Array(favs), id: \.self) { tid in
                                                     HStack(spacing: 10) {
-                                                        teamLogo(for: tid)
-                                                            .resizable()
-                                                            .scaledToFit()
-                                                            .frame(width: 24, height: 24)
-                                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                                        TeamLogoView(teamId: tid, size: 24)
                                                         
                                                         Text(teamName(for: tid))
                                                             .font(.custom("Jost", size: 14))
@@ -637,14 +633,6 @@ struct ContentScrollView: View {
     private func teamName(for id: Int) -> String {
         // Adjust this to whatever your TeamsDirectory model exposes
         return teamsDir.team(id)?.name ?? "Team \(id)"
-    }
-    
-    private func teamLogo(for id: Int) -> Image {
-        if let img = UIImage(named: "\(id)") {
-            return Image(uiImage: img)
-        } else {
-            return Image(systemName: "shield.lefthalf.filled")
-        }
     }
     
     @MainActor

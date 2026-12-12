@@ -37,10 +37,7 @@ struct GameCard: View {
         )
 
         VStack(spacing: 8) {
-            Rectangle()
-                .fill(color)
-                .frame(width: 60, height: 4)
-                .cornerRadius(2)
+            TeamLogoView(teamId: teamId, size: 52)
 
             Text(team?.name ?? "—")
                 .font(.custom("Jost-SemiBold", size: 18))

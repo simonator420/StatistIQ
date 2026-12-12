@@ -273,27 +273,8 @@ struct MatchDetailView: View {
             //                Image(systemName: "shield.lefthalf.filled").resizable().frame(width: 90, height: 90)
             //            }
             
-            VStack(spacing: -8) {
-                Rectangle()
-                    .fill(chosenColor)
-                    .frame(width: textWidth.wrappedValue, height: 4)
-                
-                if let id = teamId, let abbrev = teams.team(id)?.code {
-                    Text(abbrev)
-                        .font(.custom("Jost", size: 34).weight(.medium))
-                        .foregroundColor(.white)
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear
-                                    .preference(key: WidthPreferenceKey.self, value: geo.size.width)
-                            }
-                        )
-                        .onPreferenceChange(WidthPreferenceKey.self) { value in
-                            textWidth.wrappedValue = value
-                        }
-                        .frame(height: 70)
-                }
-            }
+            TeamLogoView(teamId: teamId, size: 70)
+                .frame(height: 70)
             
             Text(t?.abbreviation ?? fallback)
                 .font(.custom("Jost", size: 18)).fontWeight(.semibold)

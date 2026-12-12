@@ -158,6 +158,7 @@ struct AnnouncementPopup: View {
         let fg = Color(hex: team.secondaryColor) ?? Color.white
         Button { submitVote(teamId: team.id) } label: {
             VStack(spacing: 3) {
+                TeamLogoView(teamId: team.id, size: 34)
                 Text(team.code)
                     .font(.custom("Jost", size: 13).weight(.bold))
                     .foregroundColor(fg)
