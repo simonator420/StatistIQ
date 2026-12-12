@@ -12,6 +12,8 @@ from nba_api.stats.static import teams as nba_teams_static
 from google.cloud import secretmanager
 from openai import OpenAI
 import time
+import hashlib
+import re
 
 if not firebase_admin._apps:
     firebase_admin.initialize_app()
@@ -102,6 +104,7 @@ def get_team_mapping():
 
 SEASON_STR = "2026-27"
 SEASON_DF = None  # cache
+SEASON_DF_LOADED_AT = None
 
 def load_season_df_from_firestore(season: str = SEASON_STR):
     """Build the nba_api-shaped dataset from our canonical Firestore history."""
@@ -291,10 +294,15 @@ def load_season_df(season: str = SEASON_STR, retries=3):
             time.sleep(5 * (attempt + 1))  # exponential backoff
     raise RuntimeError("Failed to load season data after retries")
 
-def get_season_df():
-    global SEASON_DF
-    if SEASON_DF is None:
+def get_season_df(max_age_seconds=900):
+    global SEASON_DF, SEASON_DF_LOADED_AT
+    cache_expired = (
+        SEASON_DF_LOADED_AT is None
+        or (datetime.utcnow() - SEASON_DF_LOADED_AT).total_seconds() >= max_age_seconds
+    )
+    if SEASON_DF is None or cache_expired:
         SEASON_DF = load_season_df(SEASON_STR)
+        SEASON_DF_LOADED_AT = datetime.utcnow()
     return SEASON_DF
 
 def get_team_record(df, team_id):
@@ -747,20 +755,21 @@ def get_recent_form_text(df, team_id, n=5):
     if games.empty:
         return None
 
-    wins = (games["WL"] == "W").sum()
-    losses = (games["WL"] == "L").sum()
+    game_count = len(games)
+    wins = int((games["WL"] == "W").sum())
+    losses = int((games["WL"] == "L").sum())
 
-    if wins == n:
-        return f"are riding a {n}-game winning streak"
-    if losses == n:
-        return f"have dropped their last {n} games"
+    if wins == game_count and game_count >= 2:
+        return f"are riding a {game_count}-game winning streak"
+    if losses == game_count and game_count >= 2:
+        return f"have dropped their last {game_count} games"
 
-    if wins >= n - 1:
-        return f"have been in strong form recently ({wins}-{losses} in their last {n})"
-    if wins <= 1:
-        return f"have struggled lately ({wins}-{losses} in their last {n})"
+    if game_count >= 4 and wins >= game_count - 1:
+        return f"have been in strong form recently ({wins}-{losses} in their last {game_count})"
+    if game_count >= 4 and wins <= 1:
+        return f"have struggled lately ({wins}-{losses} in their last {game_count})"
 
-    return f"have gone {wins}-{losses} over their last {n} games"
+    return f"have gone {wins}-{losses} over their last {game_count} games"
 
 def get_last_game_summary(df, team_id):
     games = (
@@ -774,13 +783,96 @@ def get_last_game_summary(df, team_id):
     last = games.iloc[-1]
 
     opponent = last["MATCHUP"].replace("vs.", "").replace("@", "").strip()
-    pts = int(last["PTS"])
     wl = last["WL"]
 
     if wl == "W":
-        return f"coming off a {pts}-point win against {opponent}"
+        return f"won their latest completed game against {opponent}"
     else:
-        return f"after a {pts}-point loss to {opponent}"
+        return f"lost their latest completed game to {opponent}"
+
+
+def completed_games_before(df, start_time):
+    """Keep summaries and features anchored to results known before this game."""
+    if not isinstance(start_time, datetime):
+        return df
+
+    cutoff = pd.Timestamp(start_time).tz_localize(None).normalize()
+    game_dates = pd.to_datetime(df["GAME_DATE"], errors="coerce").dt.tz_localize(None)
+    return df[game_dates < cutoff]
+
+
+def build_injury_context(injuries, side, limit=3):
+    if not isinstance(injuries, dict) or not injuries.get("available"):
+        return None
+
+    players = injuries.get(side, [])
+    if not players:
+        return None
+
+    items = []
+    for player in players[:limit]:
+        name = str(player.get("playerName") or "").strip()
+        status = str(player.get("status") or "").strip()
+        reason = str(player.get("reason") or "").strip()
+        if not name or not status:
+            continue
+        detail = f"{name}: {status}"
+        if reason:
+            detail += f" ({reason})"
+        items.append(detail)
+
+    return "; ".join(items) or None
+
+
+def clean_generated_summary(text):
+    text = str(text or "").strip()
+    text = re.sub(r"^```(?:text)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
+    text = text.strip()
+
+    quote_pairs = [("\"", "\""), ("“", "”"), ("'", "'")]
+    changed = True
+    while changed and len(text) >= 2:
+        changed = False
+        for opening, closing in quote_pairs:
+            if text.startswith(opening) and text.endswith(closing):
+                text = text[len(opening):-len(closing)].strip()
+                changed = True
+                break
+
+    text = text.replace('""', '"')
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def unsupported_summary_reason(text, is_playoff, has_injury_context):
+    lowered = text.lower()
+    if not is_playoff and (
+        any(word in lowered for word in ("playoff", "postseason", "elimination"))
+        or re.search(r"\bgame\s+[1-7]\b", lowered)
+    ):
+        return "The game is regular season, but the draft added playoff language."
+
+    if not has_injury_context and any(
+        word in lowered
+        for word in (
+            "injur", "sidelined", "absence", "absent", "unavailable",
+            "availability", "healthy", "health status",
+        )
+    ):
+        return "No injury data was supplied, but the draft added an availability claim."
+
+    return None
+
+
+def preview_style_for_game(game_id):
+    styles = [
+        "Open with the matchup and home-court setting, then move to the sharpest form contrast.",
+        "Open with the most meaningful recent trend; introduce the venue naturally afterward.",
+        "Open with a concrete availability or latest-result storyline when one is useful.",
+        "Open by contrasting the teams' current direction without using hype or a rhetorical question.",
+        "Open with the expected game shape, then support it with the most relevant team fact.",
+    ]
+    digest = hashlib.sha256(str(game_id).encode("utf-8")).digest()
+    return styles[digest[0] % len(styles)]
 
 def classify_match_context(win_home_pct, margin, ot_pct):
     # Favorite strength
@@ -830,14 +922,17 @@ def generate_prediction_summary(
     away_last_game=None,
     playoff_round=None,
     series_text=None,
+    is_playoff=False,
+    home_injuries=None,
+    away_injuries=None,
+    game_id=None,
+    recent_previews=None,
 ):
     client = OpenAI(api_key=api_key)
 
     favorite, game_type, ot_note = classify_match_context(
         win_home, margin, ot_prob
     )
-
-    is_playoff = bool(playoff_round)
 
     if is_playoff and series_text:
         playoff_context = f"{playoff_round}, {series_text}"
@@ -846,34 +941,51 @@ def generate_prediction_summary(
     else:
         playoff_context = ""
 
+    style_direction = preview_style_for_game(game_id)
+    recent_preview_context = "\n".join(
+        f"- {preview}" for preview in (recent_previews or [])[-4:]
+    ) or "- none"
+
     prompt = f"""
-Write a short NBA game preview in 2–3 sentences.
+Write a distinctive NBA game preview in 2–3 sentences.
 
 Tone:
 - More polished and creative than a basic template, but still concise.
 - Use natural basketball language.
 - Avoid generic hype and empty phrases.
+- Vary sentence structure and wording; do not fall back to a fixed preview template.
+- Do not reuse the opening structure or conspicuous phrases from the recent previews listed below.
+- Avoid stock preview language such as: looking to, aim to, seeking to, bounce back, build momentum, find their footing, what promises to be, expect a, and riding high.
 - Do not mention AI, models, probabilities, percentages, or predictions.
 - Do not mention the date or words like tonight.
 - Do not use these phrases: gear up, you can bet, intriguing clash, nail-biter, stakes, meanwhile.
+- Do not wrap the answer in quotation marks and do not use markdown.
 
 Important accuracy rules:
 - Never invent playoff context.
-- If playoff context is provided, use it exactly.
+- This game is a playoff game only when "Is playoff game" is true.
+- If "Is playoff game" is false, never use playoff, postseason, series, elimination, or Game-number language.
+- If playoff context is provided, use it exactly and do not infer anything beyond it.
 - Do not say Game 1 unless the playoff context says Game 1.
+- Treat injury information as a reported status, not a medical conclusion.
+- Mention injuries only when a listed status creates a useful basketball storyline.
+- When both reported-injury fields say "none supplied", do not mention injuries, health, availability, absences, depth, or players being sidelined.
+- Never invent a player, status, result, streak, or score.
 - Allowed numbers: playoff series record, game number, and recent form record only.
 - Do not include score ranges, exact win probabilities, or model outputs.
 
-Required content:
+Content selection:
 - If this is a playoff game, the first sentence must include: "{playoff_context}".
 - Mention who hosts whom.
-- Mention the favorite strength: {favorite} edge for {home_name} at home.
-- Mention one recent-form note for each team.
-- End with one basketball storyline related to {game_type} game flow or {ot_note}.
+- Use only the two or three strongest supporting facts. Do not mechanically mention every field.
+- It is enough to discuss one team's latest result when that is the stronger storyline.
+- Translate the supplied edge and game-flow classifications into natural basketball language.
+- {style_direction}
 
 Data:
 Home team: {home_name}
 Away team: {away_name}
+Is playoff game: {is_playoff}
 Playoff context: {playoff_context}
 Home edge: {favorite}
 Game type: {game_type}
@@ -882,27 +994,51 @@ Home recent form: {home_form or "have shown mixed recent form"}
 Away recent form: {away_form or "have shown mixed recent form"}
 Home last game: {home_last_game or "looking to build momentum"}
 Away last game: {away_last_game or "aiming to respond after their previous outing"}
+Home reported injuries: {home_injuries or "none supplied"}
+Away reported injuries: {away_injuries or "none supplied"}
+
+Recent previews for other games (use only as a do-not-copy list):
+{recent_preview_context}
 
 Return only the preview text.
 """
 
-    result = client.chat.completions.create(
-        model="gpt-4o-mini",
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "You write concise NBA app previews. "
-                    "You must follow the provided playoff context exactly and never invent game numbers."
-                ),
-            },
-            {"role": "user", "content": prompt},
-        ],
-        max_tokens=100,
-        temperature=0.75,
-    )
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You write accurate, varied, concise NBA app previews from supplied facts only. "
+                "Regular-season games must never be described as playoff games."
+            ),
+        },
+        {"role": "user", "content": prompt},
+    ]
 
-    return result.choices[0].message.content.strip()
+    for attempt in range(2):
+        result = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=messages,
+            max_tokens=140,
+            temperature=0.9 if attempt == 0 else 0.6,
+        )
+        summary = clean_generated_summary(result.choices[0].message.content)
+        reason = unsupported_summary_reason(
+            summary,
+            is_playoff=is_playoff,
+            has_injury_context=bool(home_injuries or away_injuries),
+        )
+        if not reason:
+            return summary
+
+        messages.extend([
+            {"role": "assistant", "content": summary},
+            {
+                "role": "user",
+                "content": f"Rewrite the preview. {reason} Use only the supplied facts.",
+            },
+        ])
+
+    return summary
 
 def boosted_confidence(win_prob: float, floor: float = 0.12, gamma: float = 0.60) -> float:
     p = max(win_prob, 1.0 - win_prob)          # 0.5..1.0
@@ -916,7 +1052,10 @@ def predict_games(request):
     today = datetime.utcnow()
     two_days_ahead = today + timedelta(days=2)
 
-    season_df = get_season_df()
+    # Always start an invocation with the latest completed games. Cloud
+    # instances can stay warm across schedule updates, so a process-level cache
+    # must not make the written preview lag behind the real latest result.
+    season_df = get_season_df(max_age_seconds=0)
 
     team_mapping = get_team_mapping()
 
@@ -927,17 +1066,11 @@ def predict_games(request):
         .stream()
     )
 
+    recent_previews = []
+
     for doc in games:
         game = doc.to_dict()
         game_id = str(game.get("gameId") or doc.id)
-
-        # prevent repeated updates within 24h
-        updated_at = game.get("updatedAt")
-        if updated_at:
-            last_update = updated_at.replace(tzinfo=None)
-            if (datetime.utcnow() - last_update).total_seconds() < 86400:
-                print(f"Skipping {game_id}: updated recently")
-                continue
 
         try:
             home_firebase_id = int(game["teams"]["homeId"])
@@ -954,11 +1087,13 @@ def predict_games(request):
         home_id = team_mapping[home_firebase_id]["nba_id"]
         away_id = team_mapping[away_firebase_id]["nba_id"]
 
-        home_form = get_recent_form_text(season_df, home_id, n=5)
-        away_form = get_recent_form_text(season_df, away_id, n=5)
+        game_history = completed_games_before(season_df, game.get("startTime"))
 
-        home_last_game = get_last_game_summary(season_df, home_id)
-        away_last_game = get_last_game_summary(season_df, away_id)
+        home_form = get_recent_form_text(game_history, home_id, n=5)
+        away_form = get_recent_form_text(game_history, away_id, n=5)
+
+        home_last_game = get_last_game_summary(game_history, home_id)
+        away_last_game = get_last_game_summary(game_history, away_id)
         
         home_record = get_team_record(season_df, home_id)
         away_record = get_team_record(season_df, away_id)
@@ -1107,11 +1242,12 @@ def predict_games(request):
                 adj = (home_max - away_max) + 2
                 away_min += adj; away_median += adj; away_max += adj
 
-        playoff_round = game.get("playoffRound")
+        is_playoff = game.get("seasonType") == "Playoffs"
+        playoff_round = game.get("playoffRound") if is_playoff else None
         series = game.get("series")
         series_str = None
 
-        if playoff_round and series:
+        if is_playoff and playoff_round and series:
             hw = int(series.get("homeWins", 0) or 0)
             aw = int(series.get("awayWins", 0) or 0)
             gn = int(series.get("gameNumber", 0) or 0)
@@ -1125,6 +1261,10 @@ def predict_games(request):
                 series_str = f"{home_name} lead {hw}-{aw}, Game {current_game}"
             else:
                 series_str = f"{away_name} lead {aw}-{hw}, Game {current_game}"
+
+        injury_payload = game.get("injuries") or {}
+        home_injury_context = build_injury_context(injury_payload, "home")
+        away_injury_context = build_injury_context(injury_payload, "away")
 
         prediction_summary = generate_prediction_summary(
             api_key,
@@ -1144,7 +1284,13 @@ def predict_games(request):
             away_last_game=away_last_game,
             playoff_round=playoff_round,
             series_text=series_str,
+            is_playoff=is_playoff,
+            home_injuries=home_injury_context,
+            away_injuries=away_injury_context,
+            game_id=game_id,
+            recent_previews=recent_previews,
         )
+        recent_previews.append(prediction_summary)
 
         # form_summary = generate_form_summary(
         #     api_key,

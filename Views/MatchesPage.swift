@@ -58,7 +58,8 @@ struct MatchesPage: View {
                             
                             if !games.isEmpty {
                                 let pickedAgg = games.reduce(into: (covered: Set<Int>(), items: [(id: Int, start: Date)]())) { acc, g in
-                                    if !acc.covered.contains(g.home) || !acc.covered.contains(g.away) {
+                                    // A team may appear in at most one visible matchup.
+                                    if !acc.covered.contains(g.home) && !acc.covered.contains(g.away) {
                                         acc.items.append((id: g.id, start: g.start))
                                         acc.covered.insert(g.home)
                                         acc.covered.insert(g.away)
