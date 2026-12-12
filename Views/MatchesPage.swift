@@ -57,15 +57,14 @@ struct MatchesPage: View {
                             
                             
                             if !games.isEmpty {
-                                let pickedAgg = games.reduce(into: (covered: Set<Int>(), items: [(id: Int, start: Date)]())) { acc, g in
-                                    // A team may appear in at most one visible matchup.
-                                    if !acc.covered.contains(g.home) && !acc.covered.contains(g.away) {
-                                        acc.items.append((id: g.id, start: g.start))
-                                        acc.covered.insert(g.home)
-                                        acc.covered.insert(g.away)
-                                    }
-                                }
-                                let picked = pickedAgg.items
+                                // Keep the schedule day-complete: show every remaining game
+                                // on the nearest playing day and no games from a later day.
+                                // This prevents a back-to-back matchup tomorrow from making
+                                // today's slate look incomplete or out of chronological order.
+                                let nearestDay = calendar.startOfDay(for: games[0].start)
+                                let picked = games
+                                    .filter { calendar.isDate($0.start, inSameDayAs: nearestDay) }
+                                    .map { (id: $0.id, start: $0.start) }
                                 
                                 let grouped = Dictionary(grouping: picked) { item -> Date in
                                     calendar.startOfDay(for: item.start)
