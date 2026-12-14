@@ -84,6 +84,7 @@ ESPN_SCOREBOARD_URL = (
 ESPN_TEAMS_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams"
 _ESPN_TEAM_IDS = None
 _ESPN_ROSTER_HEADSHOTS = {}
+_ESPN_TEAM_KEY_PLAYERS = {}
 
 
 def player_name_key(name: str) -> str:
@@ -109,6 +110,8 @@ def get_player_headshot(team_name: str, player_name: str) -> str | None:
 
     if team_name not in _ESPN_ROSTER_HEADSHOTS:
         roster = {}
+        key_players = set()
+        salaries = []
         team_id = _ESPN_TEAM_IDS.get(team_name)
         if team_id:
             try:
@@ -121,11 +124,44 @@ def get_player_headshot(team_name: str, player_name: str) -> str | None:
                     photo = (athlete.get("headshot") or {}).get("href")
                     if name and photo:
                         roster[name] = photo
+                    salary = int((athlete.get("contract") or {}).get("salary") or 0)
+                    if name and salary > 0:
+                        salaries.append((salary, name))
             except Exception as exc:
                 print(f"Headshot roster selhal pro {team_name}: {exc}")
+
+            try:
+                depth_url = f"{ESPN_TEAMS_URL}/{team_id}/depthcharts"
+                depth_data = requests.get(
+                    depth_url,
+                    headers={"User-Agent": NBA_HEADERS["User-Agent"]},
+                    timeout=20,
+                ).json()
+                for chart in depth_data.get("depthchart", []):
+                    for position in (chart.get("positions") or {}).values():
+                        athletes = position.get("athletes") or []
+                        if athletes:
+                            starter_name = player_name_key(
+                                athletes[0].get("displayName")
+                            )
+                            if starter_name:
+                                key_players.add(starter_name)
+            except Exception as exc:
+                print(f"Depth chart selhal pro {team_name}: {exc}")
+        # Injured stars are sometimes moved to the bottom of the live depth
+        # chart. Include the five largest current contracts so a cornerstone
+        # player is still treated as important while unavailable.
+        key_players.update(name for _, name in sorted(salaries, reverse=True)[:5])
         _ESPN_ROSTER_HEADSHOTS[team_name] = roster
+        _ESPN_TEAM_KEY_PLAYERS[team_name] = key_players
 
     return _ESPN_ROSTER_HEADSHOTS[team_name].get(player_name_key(player_name))
+
+
+def is_key_player(team_name: str, player_name: str) -> bool:
+    # Ensures roster, contract and depth-chart caches are populated.
+    get_player_headshot(team_name, player_name)
+    return player_name_key(player_name) in _ESPN_TEAM_KEY_PLAYERS.get(team_name, set())
 
 
 def get_espn_schedule() -> list:
@@ -730,6 +766,7 @@ def injury_rows_for_team_game(
         injuries.append({
             "playerName": r["playerName"],
             "photoUrl": photo_url,
+            "isKeyPlayer": is_key_player(r["team"], r["playerName"]),
             "status": r["status"],
             "reason": r["reason"],
             "team": r["team"],

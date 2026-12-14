@@ -14,6 +14,7 @@ from openai import OpenAI
 import time
 import hashlib
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 if not firebase_admin._apps:
     firebase_admin.initialize_app()
@@ -177,6 +178,21 @@ def load_season_df_from_firestore(season: str = SEASON_STR):
         raise RuntimeError(
             f"games_played covers only {team_count}/30 teams for {season}"
         )
+
+    # Seeing all 30 teams is not enough: a partial daily import can contain
+    # one or two games per team and produce records such as 0-1 in December.
+    # Require a reasonable median number of games for the point in the season;
+    # otherwise load the complete ESPN season history below.
+    season_tipoff = datetime(start_year, 10, 20).date()
+    elapsed_days = max(0, (datetime.utcnow().date() - season_tipoff).days)
+    minimum_median_games = min(10, max(1, elapsed_days // 7))
+    games_per_team = result.groupby("TEAM_ID")["GAME_ID"].nunique()
+    median_games = float(games_per_team.median())
+    if median_games < minimum_median_games:
+        raise RuntimeError(
+            "games_played history is incomplete: "
+            f"median={median_games:.1f}, required={minimum_median_games}"
+        )
     print(f"Loaded {len(result) // 2} games for {season} from Firestore.")
     return result
 
@@ -190,8 +206,12 @@ def load_season_df_from_espn(season: str = SEASON_STR):
     aliases = {"LA Clippers": "Los Angeles Clippers"}
     rows = []
 
-    for offset in range((end.date() - start.date()).days + 1):
-        day = start + timedelta(days=offset)
+    days = [
+        start + timedelta(days=offset)
+        for offset in range((end.date() - start.date()).days + 1)
+    ]
+
+    def fetch_day(day):
         response = requests.get(
             "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
             params={"dates": day.strftime("%Y%m%d"), "limit": 100},
@@ -199,8 +219,17 @@ def load_season_df_from_espn(season: str = SEASON_STR):
             timeout=20,
         )
         response.raise_for_status()
+        return day, response.json().get("events", [])
 
-        for event in response.json().get("events", []):
+    daily_events = []
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        futures = [executor.submit(fetch_day, day) for day in days]
+        for future in as_completed(futures):
+            day, events = future.result()
+            daily_events.append((day, events))
+
+    for _, events in sorted(daily_events, key=lambda item: item[0]):
+        for event in events:
             status = (event.get("status") or {}).get("type") or {}
             if not status.get("completed"):
                 continue
@@ -801,7 +830,7 @@ def completed_games_before(df, start_time):
     return df[game_dates < cutoff]
 
 
-def build_injury_context(injuries, side, limit=3):
+def build_injury_context(injuries, side, limit=1):
     if not isinstance(injuries, dict) or not injuries.get("available"):
         return None
 
@@ -817,6 +846,11 @@ def build_injury_context(injuries, side, limit=3):
         if "gleague" in compact_reason and (
             "assignment" in compact_reason or "twoway" in compact_reason
         ):
+            continue
+        # The main preview should only call out a genuinely important absence,
+        # currently defined as the first player at a position on the live ESPN
+        # depth chart. The full injury card still shows every verified player.
+        if player.get("isKeyPlayer") is not True:
             continue
         useful_players.append(player)
 
@@ -1025,7 +1059,7 @@ Important accuracy rules:
 - If playoff context is provided, use it exactly and do not infer anything beyond it.
 - Do not say Game 1 unless the playoff context says Game 1.
 - Treat injury information as a reported status, not a medical conclusion.
-- When injury information is useful, name one or two of the supplied players and explicitly write their exact reported status (for example, "Cameron Boozer is Out"). Do not replace concrete names with a vague phrase such as "key players are out".
+- The supplied injury fields contain starters/key players only. Mention at most one such player per team, and only when that absence materially changes the matchup. Explicitly write the exact reported status (for example, "Cameron Boozer is Out").
 - Mention injuries only when a listed status creates a useful basketball storyline; prioritize Out, Doubtful, then Questionable.
 - When both reported-injury fields say "none supplied", do not mention injuries, health, availability, absences, depth, or players being sidelined.
 - Never invent a player, status, result, streak, or score.
